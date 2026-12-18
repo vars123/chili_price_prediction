@@ -2,7 +2,7 @@
 
 BMK5202 Python Programming for Business Analytics. Group Vibe Coders.
 
-The project forecasts the next-day retail price of red bird's eye chili in Jakarta Pusat (Info Pangan Jakarta, Rp/kg). Every model is compared with persistence, which assumes that tomorrow's price equals today's price.
+The project forecasts the next-day retail price of red bird's eye chili in Jakarta Pusat (Info Pangan Jakarta, Rp/kg). Each model is compared with a persistence model, which assumes tomorrow's price equals today's.
 
 ## Folder Structure
 | Folder | Notebook | Content |
@@ -48,13 +48,17 @@ The training period is 15 January 2024 to 31 December 2025. The validation perio
 
 ## Method and Results
 
-**Part 1.** Each model selected its own baskets and predicted the price level. The five models were compared on validation error. All five had larger errors than persistence. The neural network had the lowest error (Rp3,821 compared with Rp3,610) and was selected.
+**Part 1** 
+Each model selected its own baskets and predicted the price level. The five models were compared on validation error. All five had larger errors than persistence. The neural network had the lowest error (Rp3,821 compared with Rp3,610) and was selected.
 
-**Part 2.** Four inputs were built from price behaviour: Rise, Fall, Big Fall and Barat vs Normal. All six models used the same inputs and predicted the daily change. They were compared with five rolling cross-validation periods. All six models beat persistence. Median regression performed best, with a 2.9% lower error in cross-validation and a 4.2% lower error in the test period.
+**Part 2** 
+Four inputs were built from price behaviour: Rise, Fall, Big Fall and Barat vs Normal. All six models used the same inputs and predicted the daily change. They were compared with five rolling cross-validation periods. All six models beat persistence. Median regression performed best, with a 2.9% lower error in cross-validation and a 4.2% lower error in the test period.
 
-**Further exploration.** For the seven-day forecast, all six models beat persistence by 9% to 12%. Lasso performed best. When principal components of the 13 Part 1 candidates were used as inputs, no model beat persistence. The 80% prediction ranges of the six models contained the actual test price on 79% to 83% of days and were about 12% narrower than those of persistence.
+**Further exploration**
+For the seven-day forecast, all six models beat persistence by 9% to 12%. Lasso performed best. When principal components of the 13 Part 1 candidates were used as inputs, no model beat persistence. The 80% prediction ranges of the six models contained the actual test price on 79% to 83% of days and were about 12% narrower than those of persistence.
 
-**Conclusion.** The choice of inputs mattered more than the choice of model. Inputs based on yesterday's move and the gap to the Barat market improved next-day forecasts. The same inputs gave larger gains for seven-day forecasts.
+**Conclusion**
+The choice of inputs mattered more than the choice of model. Inputs based on yesterday's move and the gap to the Barat market improved next-day forecasts. The same inputs gave larger gains for seven-day forecasts.
 
 ## How to Run
 
