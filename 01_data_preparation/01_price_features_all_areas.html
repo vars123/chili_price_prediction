@@ -1,0 +1,810 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>01_price_features_all_areas</title><style>
+body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:1100px;margin:32px auto;padding:0 16px;color:#1f2328;line-height:1.5}
+h1,h2,h3{color:#1f5e34}
+table{border-collapse:collapse;margin:8px 0;font-size:13px}
+th,td{border:1px solid #d0d7de;padding:4px 8px;text-align:right}
+th{background:#f6f8fa}
+.cell{margin:14px 0}
+.in{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;overflow-x:auto;font-size:12.5px}
+.prompt{color:#5b6168;font-size:11px;font-family:monospace}
+.out{padding:6px 10px;overflow-x:auto;font-size:12.5px;border-left:3px solid #b3262e;margin-top:4px}
+.out pre{margin:0;white-space:pre-wrap}
+.err{color:#b3262e}
+img{max-width:100%}
+code{background:#f6f8fa;padding:1px 4px;border-radius:4px}
+</style></head><body><div class="cell"><h1>Price Features for All Jakarta Areas</h1>
+<p>Daily IPJ prices for the five Jakarta areas are converted into lagged price features. The output is used by every later notebook.</p>
+<p>The raw IPJ export is <code>data/ipj_cabe_rawit_merah_daily.csv</code>.</p></div><div class="cell"><div class="prompt">In [1]:</div><pre class="in">
+from pathlib import Path
+import pandas as pd
+
+folder = Path(&quot;outputs&quot;); folder.mkdir(exist_ok=True)
+RAW = Path(&quot;../data/ipj_cabe_rawit_merah_daily.csv&quot;)      # raw IPJ export, if available
+
+if RAW.exists():
+    raw = pd.read_csv(RAW, parse_dates=[&quot;date&quot;])
+else:                                    # rebuild the observed prices from the saved all-area file
+    saved = pd.read_csv(&quot;../data/price_features_all_areas.csv&quot;, parse_dates=[&quot;date&quot;])
+    raw = saved.loc[~saved[&quot;price_missing&quot;], [&quot;city&quot;, &quot;date&quot;, &quot;price&quot;]]
+
+raw = raw[[&quot;city&quot;, &quot;date&quot;, &quot;price&quot;]].copy()
+raw = raw.sort_values([&quot;city&quot;, &quot;date&quot;])
+
+assert raw[[&quot;city&quot;, &quot;date&quot;, &quot;price&quot;]].notna().all().all()
+assert raw[&quot;price&quot;].gt(0).all()
+
+display(raw.head())</pre><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>city</th>
+      <th>date</th>
+      <th>price</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>jakarta_barat</td>
+      <td>2024-01-01</td>
+      <td>90000</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>jakarta_barat</td>
+      <td>2024-01-02</td>
+      <td>91000</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>jakarta_barat</td>
+      <td>2024-01-03</td>
+      <td>90857</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>jakarta_barat</td>
+      <td>2024-01-04</td>
+      <td>90500</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>jakarta_barat</td>
+      <td>2024-01-05</td>
+      <td>79167</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><h2>1. Data Cleaning</h2>
+<p>Duplicate records are removed and a full daily calendar is created. Missing days are filled only in a separate feature column, so the target price is never filled.</p></div><div class="cell"><div class="prompt">In [2]:</div><pre class="in"># Record duplicate information before removing anything.
+audit = (
+    raw.groupby([&quot;city&quot;, &quot;date&quot;])
+    .agg(
+        source_row_count=(&quot;price&quot;, &quot;size&quot;),
+        distinct_price_count=(&quot;price&quot;, &quot;nunique&quot;)
+    )
+)
+
+# Remove exact duplicates, then average conflicting prices.
+clean = (
+    raw.drop_duplicates([&quot;city&quot;, &quot;date&quot;, &quot;price&quot;])
+    .groupby([&quot;city&quot;, &quot;date&quot;])[&quot;price&quot;]
+    .mean()
+    .rename(&quot;price&quot;)
+    .to_frame()
+    .join(audit)
+)
+
+# Complete the same calendar for every area.
+dates = pd.date_range(&quot;2024-01-01&quot;, &quot;2026-10-15&quot;, freq=&quot;D&quot;)
+
+full_index = pd.MultiIndex.from_product(
+    [sorted(raw[&quot;city&quot;].unique()), dates],
+    names=[&quot;city&quot;, &quot;date&quot;]
+)
+
+data = clean.reindex(full_index).reset_index()
+
+data[&quot;duplicate_flag&quot;] = data[&quot;source_row_count&quot;].fillna(0).gt(1)
+data[&quot;conflicting_duplicate_flag&quot;] = (
+    data[&quot;distinct_price_count&quot;].fillna(0).gt(1)
+)
+data[&quot;price_missing&quot;] = data[&quot;price&quot;].isna()
+
+# Preserve price as the observed target.
+# Fill a separate series using earlier observations only.
+data[&quot;price_for_features&quot;] = (
+    data.groupby(&quot;city&quot;)[&quot;price&quot;].ffill()
+)
+
+display(
+    data.groupby(&quot;city&quot;).agg(
+        calendar_days=(&quot;date&quot;, &quot;size&quot;),
+        missing_prices=(&quot;price_missing&quot;, &quot;sum&quot;),
+        duplicate_dates=(&quot;duplicate_flag&quot;, &quot;sum&quot;),
+        conflicting_dates=(&quot;conflicting_duplicate_flag&quot;, &quot;sum&quot;)
+    )
+)</pre><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>calendar_days</th>
+      <th>missing_prices</th>
+      <th>duplicate_dates</th>
+      <th>conflicting_dates</th>
+    </tr>
+    <tr>
+      <th>city</th>
+      <th></th>
+      <th></th>
+      <th></th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>jakarta_barat</th>
+      <td>1019</td>
+      <td>6</td>
+      <td>1</td>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>jakarta_pusat</th>
+      <td>1019</td>
+      <td>14</td>
+      <td>0</td>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>jakarta_selatan</th>
+      <td>1019</td>
+      <td>8</td>
+      <td>1</td>
+      <td>1</td>
+    </tr>
+    <tr>
+      <th>jakarta_timur</th>
+      <td>1019</td>
+      <td>6</td>
+      <td>2</td>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>jakarta_utara</th>
+      <td>1019</td>
+      <td>12</td>
+      <td>1</td>
+      <td>1</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><h2>2. Lagged and Rolling Features</h2>
+<p>Lagged prices, rolling averages and daily and weekly price changes are calculated. A flag records whether a lagged value was filled.</p></div><div class="cell"><div class="prompt">In [3]:</div><pre class="in">parts = []
+
+for city, group in data.groupby(&quot;city&quot;, sort=False):
+    group = group.sort_values(&quot;date&quot;).copy()
+    p = group[&quot;price_for_features&quot;]
+
+    # Previous calendar-day prices.
+    # Lag 8 also supports the weekly-change calculation below.
+    for lag in [1, 2, 3, 7, 8, 14]:
+        group[f&quot;price_lag_{lag}&quot;] = p.shift(lag)
+
+    # Historical rolling summaries.
+    history = p.shift(1)
+
+    for window in [7, 14]:
+        group[f&quot;price_mean_{window}&quot;] = (
+            history.rolling(window, min_periods=window).mean()
+        )
+
+    group[&quot;price_std_7&quot;] = (
+        history.rolling(7, min_periods=7).std()
+    )
+
+    # Latest observed daily and weekly movements.
+    group[&quot;price_change_1&quot;] = p.shift(1) - p.shift(2)
+    group[&quot;price_change_7&quot;] = p.shift(1) - p.shift(8)
+
+    # Track whether predictor history contains filled values.
+    missing_history = (
+        group[&quot;price_missing&quot;].astype(float).shift(1)
+    )
+
+    group[&quot;lag_1_was_filled&quot;] = missing_history
+
+    group[&quot;filled_days_in_previous_14&quot;] = (
+        missing_history.rolling(14, min_periods=14).sum()
+    )
+
+    parts.append(group)
+
+prepared = pd.concat(parts, ignore_index=True)</pre></div><div class="cell"><h2>3. Neighbouring Area Prices</h2>
+<p>The previous day's price of every area is added to each row. The final files are saved.</p></div><div class="cell"><div class="prompt">In [4]:</div><pre class="in">other_area_lags = prepared.pivot(
+    index=&quot;date&quot;,
+    columns=&quot;city&quot;,
+    values=&quot;price_lag_1&quot;
+)
+
+other_area_lags.columns = [
+    f&quot;{city}_price_lag_1&quot;
+    for city in other_area_lags.columns
+]
+
+prepared = prepared.merge(
+    other_area_lags.reset_index(),
+    on=&quot;date&quot;,
+    how=&quot;left&quot;,
+    validate=&quot;many_to_one&quot;
+)
+
+pusat = prepared.loc[
+    prepared[&quot;city&quot;].eq(&quot;jakarta_pusat&quot;)
+].copy()
+
+# Save separately from the original CSV.
+prepared.to_csv(folder / &quot;price_features_all_areas.csv&quot;, index=False)
+pusat.to_csv(folder / &quot;price_features_jakarta_pusat.csv&quot;, index=False)
+
+display(pusat.head(16))
+print(&quot;Saved both prepared datasets to your project folder.&quot;)</pre><div class="out"><pre>Saved both prepared datasets to your project folder.
+</pre></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>city</th>
+      <th>date</th>
+      <th>price</th>
+      <th>source_row_count</th>
+      <th>distinct_price_count</th>
+      <th>duplicate_flag</th>
+      <th>conflicting_duplicate_flag</th>
+      <th>price_missing</th>
+      <th>price_for_features</th>
+      <th>price_lag_1</th>
+      <th>price_lag_2</th>
+      <th>price_lag_3</th>
+      <th>price_lag_7</th>
+      <th>price_lag_8</th>
+      <th>price_lag_14</th>
+      <th>price_mean_7</th>
+      <th>price_mean_14</th>
+      <th>price_std_7</th>
+      <th>price_change_1</th>
+      <th>price_change_7</th>
+      <th>lag_1_was_filled</th>
+      <th>filled_days_in_previous_14</th>
+      <th>jakarta_barat_price_lag_1</th>
+      <th>jakarta_pusat_price_lag_1</th>
+      <th>jakarta_selatan_price_lag_1</th>
+      <th>jakarta_timur_price_lag_1</th>
+      <th>jakarta_utara_price_lag_1</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>1019</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-01</td>
+      <td>86875.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>86875.0</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+    </tr>
+    <tr>
+      <th>1020</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-02</td>
+      <td>91000.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>91000.0</td>
+      <td>86875.0</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>90000.0</td>
+      <td>86875.0</td>
+      <td>90556.0</td>
+      <td>90750.0</td>
+      <td>102143.0</td>
+    </tr>
+    <tr>
+      <th>1021</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-03</td>
+      <td>91667.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>91667.0</td>
+      <td>91000.0</td>
+      <td>86875.0</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>4125.0</td>
+      <td>NaN</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>91000.0</td>
+      <td>91000.0</td>
+      <td>91667.0</td>
+      <td>90600.0</td>
+      <td>101667.0</td>
+    </tr>
+    <tr>
+      <th>1022</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-04</td>
+      <td>90000.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>90000.0</td>
+      <td>91667.0</td>
+      <td>91000.0</td>
+      <td>86875.0</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>667.0</td>
+      <td>NaN</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>90857.0</td>
+      <td>91667.0</td>
+      <td>89444.0</td>
+      <td>90500.0</td>
+      <td>101250.0</td>
+    </tr>
+    <tr>
+      <th>1023</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-05</td>
+      <td>86875.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>86875.0</td>
+      <td>90000.0</td>
+      <td>91667.0</td>
+      <td>91000.0</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>-1667.0</td>
+      <td>NaN</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>90500.0</td>
+      <td>90000.0</td>
+      <td>94375.0</td>
+      <td>89500.0</td>
+      <td>97143.0</td>
+    </tr>
+    <tr>
+      <th>1024</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-06</td>
+      <td>88000.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>88000.0</td>
+      <td>86875.0</td>
+      <td>90000.0</td>
+      <td>91667.0</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>-3125.0</td>
+      <td>NaN</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>79167.0</td>
+      <td>86875.0</td>
+      <td>92222.0</td>
+      <td>88000.0</td>
+      <td>92500.0</td>
+    </tr>
+    <tr>
+      <th>1025</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-07</td>
+      <td>88750.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>88750.0</td>
+      <td>88000.0</td>
+      <td>86875.0</td>
+      <td>90000.0</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>1125.0</td>
+      <td>NaN</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>79000.0</td>
+      <td>88000.0</td>
+      <td>91111.0</td>
+      <td>87000.0</td>
+      <td>90000.0</td>
+    </tr>
+    <tr>
+      <th>1026</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-08</td>
+      <td>84000.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>84000.0</td>
+      <td>88750.0</td>
+      <td>88000.0</td>
+      <td>86875.0</td>
+      <td>86875.0</td>
+      <td>NaN</td>
+      <td>NaN</td>
+      <td>89023.857143</td>
+      <td>NaN</td>
+      <td>1923.653419</td>
+      <td>750.0</td>
+      <td>NaN</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>80000.0</td>
+      <td>88750.0</td>
+      <td>89444.0</td>
+      <td>85000.0</td>
+      <td>90625.0</td>
+    </tr>
+    <tr>
+      <th>1027</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-09</td>
+      <td>82500.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>82500.0</td>
+      <td>84000.0</td>
+      <td>88750.0</td>
+      <td>88000.0</td>
+      <td>91000.0</td>
+      <td>86875.0</td>
+      <td>NaN</td>
+      <td>88613.142857</td>
+      <td>NaN</td>
+      <td>2634.495678</td>
+      <td>-4750.0</td>
+      <td>-2875.0</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>74286.0</td>
+      <td>84000.0</td>
+      <td>83889.0</td>
+      <td>80556.0</td>
+      <td>78333.0</td>
+    </tr>
+    <tr>
+      <th>1028</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-10</td>
+      <td>79000.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>79000.0</td>
+      <td>82500.0</td>
+      <td>84000.0</td>
+      <td>88750.0</td>
+      <td>91667.0</td>
+      <td>91000.0</td>
+      <td>NaN</td>
+      <td>87398.857143</td>
+      <td>NaN</td>
+      <td>3240.252173</td>
+      <td>-1500.0</td>
+      <td>-8500.0</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>69167.0</td>
+      <td>82500.0</td>
+      <td>80556.0</td>
+      <td>77500.0</td>
+      <td>80625.0</td>
+    </tr>
+    <tr>
+      <th>1029</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-11</td>
+      <td>70000.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>70000.0</td>
+      <td>79000.0</td>
+      <td>82500.0</td>
+      <td>84000.0</td>
+      <td>90000.0</td>
+      <td>91667.0</td>
+      <td>NaN</td>
+      <td>85589.285714</td>
+      <td>NaN</td>
+      <td>3924.226493</td>
+      <td>-3500.0</td>
+      <td>-12667.0</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>69667.0</td>
+      <td>79000.0</td>
+      <td>77778.0</td>
+      <td>79000.0</td>
+      <td>76875.0</td>
+    </tr>
+    <tr>
+      <th>1030</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-12</td>
+      <td>70000.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>70000.0</td>
+      <td>70000.0</td>
+      <td>79000.0</td>
+      <td>82500.0</td>
+      <td>86875.0</td>
+      <td>90000.0</td>
+      <td>NaN</td>
+      <td>82732.142857</td>
+      <td>NaN</td>
+      <td>6567.925762</td>
+      <td>-9000.0</td>
+      <td>-20000.0</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>69857.0</td>
+      <td>70000.0</td>
+      <td>76000.0</td>
+      <td>72100.0</td>
+      <td>70625.0</td>
+    </tr>
+    <tr>
+      <th>1031</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-13</td>
+      <td>70500.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>70500.0</td>
+      <td>70000.0</td>
+      <td>70000.0</td>
+      <td>79000.0</td>
+      <td>88000.0</td>
+      <td>86875.0</td>
+      <td>NaN</td>
+      <td>80321.428571</td>
+      <td>NaN</td>
+      <td>7779.131118</td>
+      <td>0.0</td>
+      <td>-16875.0</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>65714.0</td>
+      <td>70000.0</td>
+      <td>72000.0</td>
+      <td>71222.0</td>
+      <td>72000.0</td>
+    </tr>
+    <tr>
+      <th>1032</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-14</td>
+      <td>68500.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>68500.0</td>
+      <td>70500.0</td>
+      <td>70000.0</td>
+      <td>70000.0</td>
+      <td>88750.0</td>
+      <td>88000.0</td>
+      <td>NaN</td>
+      <td>77821.428571</td>
+      <td>NaN</td>
+      <td>7711.887855</td>
+      <td>500.0</td>
+      <td>-17500.0</td>
+      <td>0.0</td>
+      <td>NaN</td>
+      <td>64429.0</td>
+      <td>70500.0</td>
+      <td>71500.0</td>
+      <td>69600.0</td>
+      <td>71429.0</td>
+    </tr>
+    <tr>
+      <th>1033</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-15</td>
+      <td>69500.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>69500.0</td>
+      <td>68500.0</td>
+      <td>70500.0</td>
+      <td>70000.0</td>
+      <td>84000.0</td>
+      <td>88750.0</td>
+      <td>86875.0</td>
+      <td>74928.571429</td>
+      <td>81976.214286</td>
+      <td>6654.751256</td>
+      <td>-2000.0</td>
+      <td>-20250.0</td>
+      <td>0.0</td>
+      <td>0.0</td>
+      <td>63571.0</td>
+      <td>68500.0</td>
+      <td>70000.0</td>
+      <td>69100.0</td>
+      <td>68333.0</td>
+    </tr>
+    <tr>
+      <th>1034</th>
+      <td>jakarta_pusat</td>
+      <td>2024-01-16</td>
+      <td>70556.0</td>
+      <td>1.0</td>
+      <td>1.0</td>
+      <td>False</td>
+      <td>False</td>
+      <td>False</td>
+      <td>70556.0</td>
+      <td>69500.0</td>
+      <td>68500.0</td>
+      <td>70500.0</td>
+      <td>82500.0</td>
+      <td>84000.0</td>
+      <td>91000.0</td>
+      <td>72857.142857</td>
+      <td>80735.142857</td>
+      <td>5520.524475</td>
+      <td>1000.0</td>
+      <td>-14500.0</td>
+      <td>0.0</td>
+      <td>0.0</td>
+      <td>65714.0</td>
+      <td>69500.0</td>
+      <td>70500.0</td>
+      <td>64000.0</td>
+      <td>70000.0</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div></body></html>

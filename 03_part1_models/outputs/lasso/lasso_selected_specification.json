@@ -1,0 +1,83 @@
+{
+    "model": "lasso",
+    "input_filename": "../data/Final_dataset_all_variables.csv",
+    "input_sha256": "d926d48e04dcc643e2e1c2d249334c814f541dd90da1385c57fc2284f2cfb1c9",
+    "package_versions": {
+        "pandas": "3.0.5",
+        "numpy": "2.5.3",
+        "scikit_learn": "1.9.1",
+        "scipy": "1.18.1"
+    },
+    "selected_blocks": [
+        "P1",
+        "P2",
+        "P3",
+        "W",
+        "H"
+    ],
+    "selected_features": [
+        "price_lag_1",
+        "price_change_1",
+        "price_mean_7",
+        "jakarta_barat_price_lag_1",
+        "cianjur_rain_30d_lag_1",
+        "jakarta_rain_hours_lag_2",
+        "pre_eid_adha_7",
+        "ramadan_first_3w"
+    ],
+    "n_features": 8,
+    "alpha": 1.0,
+    "max_iter": 10000,
+    "preprocessing": [
+        "median_imputation",
+        "standard_scaling"
+    ],
+    "target": "price",
+    "target_units": "Rp/kg",
+    "mean_internal_mae": 3237.166975867493,
+    "convergence_status": "converged",
+    "seed_stability": "not applicable",
+    "grid_extensions": [],
+    "test_evaluation": "not performed",
+    "complete_estimator_settings": {
+        "memory": null,
+        "steps": [
+            [
+                "imputer",
+                "SimpleImputer(strategy='median')"
+            ],
+            [
+                "scaler",
+                "StandardScaler()"
+            ],
+            [
+                "lasso",
+                "Lasso(alpha=1, max_iter=10000)"
+            ]
+        ],
+        "transform_input": null,
+        "verbose": false,
+        "imputer": "SimpleImputer(strategy='median')",
+        "scaler": "StandardScaler()",
+        "lasso": "Lasso(alpha=1, max_iter=10000)",
+        "imputer__add_indicator": false,
+        "imputer__copy": true,
+        "imputer__fill_value": null,
+        "imputer__keep_empty_features": false,
+        "imputer__missing_values": NaN,
+        "imputer__strategy": "median",
+        "scaler__copy": true,
+        "scaler__with_mean": true,
+        "scaler__with_std": true,
+        "lasso__alpha": 1,
+        "lasso__copy_X": true,
+        "lasso__fit_intercept": true,
+        "lasso__max_iter": 10000,
+        "lasso__positive": false,
+        "lasso__precompute": false,
+        "lasso__random_state": null,
+        "lasso__selection": "cyclic",
+        "lasso__tol": 0.0001,
+        "lasso__warm_start": false
+    }
+}

@@ -1,0 +1,9 @@
+Feature,Coefficient,Selected
+price_lag_1,10831.417465993532,True
+jakarta_barat_price_lag_1,8684.956948923225,True
+price_mean_7,1020.9736415087499,True
+jakarta_rain_hours_lag_2,477.0873786280534,True
+ramadan_first_3w,-445.4218174542201,True
+price_change_1,-406.07523379716815,True
+cianjur_rain_30d_lag_1,379.6937214745869,True
+pre_eid_adha_7,148.27443325881094,True

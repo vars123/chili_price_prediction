@@ -1,0 +1,57 @@
+{
+  "model": "linear_regression",
+  "dataset": "Final_dataset_selected_baskets.csv",
+  "dataset_sha256": "07c554c4bd1908d0da79492342d20cd752a8663ba4a22b2a0b3ce1dec6504a7c",
+  "selected_blocks": [
+    "P1",
+    "P2",
+    "P3",
+    "W",
+    "H"
+  ],
+  "selected_features": [
+    "price_lag_1",
+    "price_change_1",
+    "price_mean_7",
+    "jakarta_barat_price_lag_1",
+    "cianjur_rain_30d_lag_1",
+    "jakarta_rain_hours_lag_2",
+    "pre_eid_adha_7",
+    "ramadan_first_3w"
+  ],
+  "n_features": 8,
+  "hyperparameters": {
+    "fit_intercept": true
+  },
+  "preprocessing": {
+    "imputation": "median",
+    "fit_on": "fitting period only",
+    "scaling": "none"
+  },
+  "primary_seed": null,
+  "mean_internal_mae": 3237.554442453334,
+  "rank_status": "full_rank;full_rank;full_rank",
+  "convergence_status": "not_applicable",
+  "grid_extensions": [],
+  "package_versions": {
+    "pandas": "3.0.5",
+    "numpy": "2.5.3",
+    "scikit-learn": "1.9.1"
+  },
+  "limitation": "Initial feature screening used the full training period, including internal evaluation dates.",
+  "validation_metrics": {
+    "mae": 4376.7178813015635,
+    "rmse": 5910.132852807258,
+    "r2": 0.8888076942662358
+  },
+  "test_metrics": {
+    "mae": 2434.328673782848,
+    "rmse": 4029.2870954362998,
+    "r2": 0.9042340339981809
+  },
+  "test_persistence_metrics": {
+    "mae": 2749.233644859813,
+    "rmse": 4412.92647935013,
+    "r2": 0.8851295950601991
+  }
+}

@@ -1,0 +1,14 @@
+basket,variable
+P1,price_lag_1
+P2,price_change_1
+P2,price_mean_7
+P3,jakarta_barat_price_lag_1
+Weather,cianjur_rain_30d_lag_1
+Weather,jakarta_rain_hours_lag_2
+Holiday,pre_eid_adha_7
+Holiday,ramadan_first_3w
+Commodities,garlic_lag1
+Commodities,shallot_lag1
+Commodities,big_lag1
+Commodities,curly_lag1
+Commodities,green_lag1

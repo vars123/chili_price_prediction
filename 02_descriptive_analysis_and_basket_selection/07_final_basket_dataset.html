@@ -1,0 +1,407 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>07_final_basket_dataset</title><style>
+body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:1100px;margin:32px auto;padding:0 16px;color:#1f2328;line-height:1.5}
+h1,h2,h3{color:#1f5e34}
+table{border-collapse:collapse;margin:8px 0;font-size:13px}
+th,td{border:1px solid #d0d7de;padding:4px 8px;text-align:right}
+th{background:#f6f8fa}
+.cell{margin:14px 0}
+.in{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;overflow-x:auto;font-size:12.5px}
+.prompt{color:#5b6168;font-size:11px;font-family:monospace}
+.out{padding:6px 10px;overflow-x:auto;font-size:12.5px;border-left:3px solid #b3262e;margin-top:4px}
+.out pre{margin:0;white-space:pre-wrap}
+.err{color:#b3262e}
+img{max-width:100%}
+code{background:#f6f8fa;padding:1px 4px;border-radius:4px}
+</style></head><body><div class="cell"><h1>Final Basket Dataset</h1>
+<p>The 13 agreed predictors and the period labels are selected from the full dataset. The output is the common dataset used by every model.</p>
+<table>
+<thead>
+<tr>
+<th>Basket</th>
+<th>Variables</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P1</td>
+<td>Previous day's price</td>
+</tr>
+<tr>
+<td>P2</td>
+<td>Previous day's change and 7-day average</td>
+</tr>
+<tr>
+<td>P3</td>
+<td>Previous day's Jakarta Barat price</td>
+</tr>
+<tr>
+<td>W</td>
+<td>Cianjur 30-day rainfall and Jakarta rain hours</td>
+</tr>
+<tr>
+<td>C</td>
+<td>Garlic, shallot, big chili, curly chili and green chili prices</td>
+</tr>
+<tr>
+<td>H</td>
+<td>Week before Eid al-Adha and first three weeks of Ramadan</td>
+</tr>
+</tbody>
+</table></div><div class="cell"><div class="prompt">In [1]:</div><pre class="in">from pathlib import Path
+import pandas as pd
+
+
+# 1. File locations
+folder = Path(&quot;outputs&quot;); folder.mkdir(exist_ok=True)
+
+input_path = Path(&quot;../data/Final_dataset_all_variables.csv&quot;)
+output_path = folder / &quot;Final_dataset_selected_baskets.csv&quot;
+
+df = pd.read_csv(input_path, parse_dates=[&quot;date&quot;])
+
+assert df.columns.is_unique, &quot;Duplicate column names found.&quot;
+assert df[&quot;date&quot;].notna().all(), &quot;Missing dates found.&quot;
+assert not df[&quot;date&quot;].duplicated().any(), &quot;Duplicate dates found.&quot;
+
+if &quot;city&quot; in df.columns:
+    assert df[&quot;city&quot;].eq(&quot;jakarta_pusat&quot;).all(), \
+        &quot;The source contains areas other than Jakarta Pusat.&quot;
+
+# 2. Exact basket definitions
+baskets = {
+    &quot;P1&quot;: [
+        &quot;price_lag_1&quot;
+    ],
+    &quot;P2&quot;: [
+        &quot;price_change_1&quot;,
+        &quot;price_mean_7&quot;
+    ],
+    &quot;P3&quot;: [
+        &quot;jakarta_barat_price_lag_1&quot;
+    ],
+    &quot;Weather&quot;: [
+        &quot;cianjur_rain_30d_lag_1&quot;,
+        &quot;jakarta_rain_hours_lag_2&quot;
+    ],
+    &quot;Holiday&quot;: [
+        &quot;pre_eid_adha_7&quot;,
+        &quot;ramadan_first_3w&quot;
+    ],
+    &quot;Commodities&quot;: [
+        &quot;garlic_lag1&quot;,
+        &quot;shallot_lag1&quot;,
+        &quot;big_lag1&quot;,
+        &quot;curly_lag1&quot;,
+        &quot;green_lag1&quot;
+    ]
+}
+
+predictors = [
+    column
+    for columns in baskets.values()
+    for column in columns
+]
+
+assert len(predictors) == len(set(predictors)), \
+    &quot;A predictor appears in more than one basket.&quot;
+
+required = [&quot;date&quot;, &quot;price&quot;, &quot;split&quot;] + predictors
+missing = [c for c in required if c not in df.columns]
+
+assert not missing, f&quot;Missing required columns: {missing}&quot;
+
+# 3. Select the agreed dates and columns.
+# Weekday dummies, is_weekend and other unused features are excluded.
+final_df = (
+    df.loc[
+        df[&quot;date&quot;].between(&quot;2024-01-15&quot;, &quot;2026-10-15&quot;),
+        required
+    ]
+    .sort_values(&quot;date&quot;)
+    .reset_index(drop=True)
+)
+
+assert not final_df.empty, &quot;No rows in the requested date range.&quot;
+assert final_df[&quot;price&quot;].notna().all(), &quot;Missing target prices found.&quot;
+
+# Check the existing split labels against the agreed dates.
+expected_split = pd.Series(&quot;train&quot;, index=final_df.index)
+expected_split.loc[
+    final_df[&quot;date&quot;] &gt;= &quot;2026-01-01&quot;
+] = &quot;validation&quot;
+expected_split.loc[
+    final_df[&quot;date&quot;] &gt;= &quot;2026-07-01&quot;
+] = &quot;test&quot;
+
+assert final_df[&quot;split&quot;].eq(expected_split).all(), \
+    &quot;Existing split labels do not match the agreed dates.&quot;
+
+# Ensure all predictors are numeric; preserve missing values.
+for column in predictors:
+    final_df[column] = pd.to_numeric(
+        final_df[column], errors=&quot;raise&quot;
+    )
+
+# 4. Save and verify by reading the file back.
+final_df.to_csv(output_path, index=False)
+
+saved = pd.read_csv(output_path, parse_dates=[&quot;date&quot;])
+pd.testing.assert_frame_equal(
+    final_df, saved, check_dtype=False
+)
+
+# Companion reference showing the agreed basket membership.
+basket_reference = pd.DataFrame([
+    {&quot;basket&quot;: basket, &quot;variable&quot;: variable}
+    for basket, variables in baskets.items()
+    for variable in variables
+])
+
+basket_reference.to_csv(
+    folder / &quot;Final_basket_definitions.csv&quot;,
+    index=False
+)
+
+print(&quot;Verified saved dataset:&quot;, output_path)
+print(f&quot;Rows: {len(saved):,}&quot;)
+print(f&quot;Predictors: {len(predictors)}&quot;)
+print(f&quot;Total columns: {len(saved.columns)}&quot;)
+
+display(
+    saved.groupby(&quot;split&quot;, sort=False).agg(
+        start_date=(&quot;date&quot;, &quot;min&quot;),
+        end_date=(&quot;date&quot;, &quot;max&quot;),
+        rows=(&quot;date&quot;, &quot;size&quot;)
+    )
+)
+
+display(basket_reference)
+
+print(&quot;\nMissing predictor values:&quot;)
+display(
+    saved[predictors].isna().sum()
+    .rename(&quot;missing_count&quot;)
+    .to_frame()
+)</pre><div class="out"><pre>Verified saved dataset: outputs/Final_dataset_selected_baskets.csv
+Rows: 991
+Predictors: 13
+Total columns: 16
+
+Missing predictor values:
+</pre></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>start_date</th>
+      <th>end_date</th>
+      <th>rows</th>
+    </tr>
+    <tr>
+      <th>split</th>
+      <th></th>
+      <th></th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>train</th>
+      <td>2024-01-15</td>
+      <td>2025-12-31</td>
+      <td>708</td>
+    </tr>
+    <tr>
+      <th>validation</th>
+      <td>2026-01-01</td>
+      <td>2026-06-30</td>
+      <td>176</td>
+    </tr>
+    <tr>
+      <th>test</th>
+      <td>2026-07-01</td>
+      <td>2026-10-15</td>
+      <td>107</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>basket</th>
+      <th>variable</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>P1</td>
+      <td>price_lag_1</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>P2</td>
+      <td>price_change_1</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>P2</td>
+      <td>price_mean_7</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>P3</td>
+      <td>jakarta_barat_price_lag_1</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>Weather</td>
+      <td>cianjur_rain_30d_lag_1</td>
+    </tr>
+    <tr>
+      <th>5</th>
+      <td>Weather</td>
+      <td>jakarta_rain_hours_lag_2</td>
+    </tr>
+    <tr>
+      <th>6</th>
+      <td>Holiday</td>
+      <td>pre_eid_adha_7</td>
+    </tr>
+    <tr>
+      <th>7</th>
+      <td>Holiday</td>
+      <td>ramadan_first_3w</td>
+    </tr>
+    <tr>
+      <th>8</th>
+      <td>Commodities</td>
+      <td>garlic_lag1</td>
+    </tr>
+    <tr>
+      <th>9</th>
+      <td>Commodities</td>
+      <td>shallot_lag1</td>
+    </tr>
+    <tr>
+      <th>10</th>
+      <td>Commodities</td>
+      <td>big_lag1</td>
+    </tr>
+    <tr>
+      <th>11</th>
+      <td>Commodities</td>
+      <td>curly_lag1</td>
+    </tr>
+    <tr>
+      <th>12</th>
+      <td>Commodities</td>
+      <td>green_lag1</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>missing_count</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>price_lag_1</th>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>price_change_1</th>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>price_mean_7</th>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>jakarta_barat_price_lag_1</th>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>cianjur_rain_30d_lag_1</th>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>jakarta_rain_hours_lag_2</th>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>pre_eid_adha_7</th>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>ramadan_first_3w</th>
+      <td>0</td>
+    </tr>
+    <tr>
+      <th>garlic_lag1</th>
+      <td>11</td>
+    </tr>
+    <tr>
+      <th>shallot_lag1</th>
+      <td>11</td>
+    </tr>
+    <tr>
+      <th>big_lag1</th>
+      <td>10</td>
+    </tr>
+    <tr>
+      <th>curly_lag1</th>
+      <td>10</td>
+    </tr>
+    <tr>
+      <th>green_lag1</th>
+      <td>10</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div></body></html>

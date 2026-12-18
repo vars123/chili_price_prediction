@@ -1,0 +1,2 @@
+model,selected_blocks,n_features,mean_internal_mae,validation_mae,validation_rmse,validation_r2,test_mae,test_rmse,test_r2,test_benchmark_mae,test_improvement_pct
+random_forest,P1+P3+W+H,6,5472.740099044142,4933.332203209842,6731.621044715553,0.8557487556606566,3382.993340073721,5217.5127191142965,0.8394235690401547,2749.233644859813,-23.05223116990568

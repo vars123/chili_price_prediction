@@ -1,0 +1,2 @@
+model,selected_blocks,n_features,mean_internal_mae,validation_mae,validation_rmse,validation_r2,test_mae,test_rmse,test_r2,test_benchmark_mae,test_improvement_pct
+lasso,P1+P2+P3+W+H,8,3237.166975867493,4374.341208731493,5907.357386996533,0.8889121040949729,2435.3865395027133,4029.448849257668,0.9042263448851837,2749.233644859813,11.415803307365067

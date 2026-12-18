@@ -1,0 +1,2 @@
+model,selected_blocks,n_features,mean_internal_mae,validation_mae,validation_rmse,validation_r2,test_mae,test_rmse,test_r2,test_benchmark_mae,test_improvement_pct
+gradient_boosting,P1+P3,2,5085.591323458589,4905.289045206803,6623.365276465909,0.8603510537370367,3087.298680077639,4887.283668223545,0.8591068554166736,2749.233644859813,-12.296700786049934

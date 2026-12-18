@@ -1,0 +1,99 @@
+{
+  "model": "random_forest",
+  "selected_blocks": "P1+P3+W+H",
+  "predictors": [
+    "price_lag_1",
+    "jakarta_barat_price_lag_1",
+    "cianjur_rain_30d_lag_1",
+    "jakarta_rain_hours_lag_2",
+    "pre_eid_adha_7",
+    "ramadan_first_3w"
+  ],
+  "hyperparameters": {
+    "max_depth": 6,
+    "min_samples_leaf": 1
+  },
+  "complete_estimator_settings": {
+    "bootstrap": true,
+    "ccp_alpha": 0.0,
+    "criterion": "squared_error",
+    "max_depth": 6,
+    "max_features": 1.0,
+    "max_leaf_nodes": null,
+    "max_samples": null,
+    "min_impurity_decrease": 0.0,
+    "min_samples_leaf": 1,
+    "min_samples_split": 2,
+    "min_weight_fraction_leaf": 0.0,
+    "monotonic_cst": null,
+    "n_estimators": 300,
+    "n_jobs": -1,
+    "oob_score": false,
+    "random_state": 42,
+    "verbose": 0,
+    "warm_start": false
+  },
+  "preprocessing": "Per fitting period: SimpleImputer(median); no scaling",
+  "primary_seed": 42,
+  "mean_internal_mae": 5472.740099044142,
+  "internal_mae_by_split": [
+    11412.7233149117,
+    2490.6146208677815,
+    2514.8823613529453
+  ],
+  "convergence_status": "not applicable",
+  "tie_break_rule": "lowest unrounded mean_internal_mae; then fewer predictors; then shallower trees; then larger min_samples_leaf; then first in recorded order",
+  "grid": [
+    {
+      "max_depth": 3,
+      "min_samples_leaf": 3
+    },
+    {
+      "max_depth": 3,
+      "min_samples_leaf": 10
+    },
+    {
+      "max_depth": 6,
+      "min_samples_leaf": 3
+    },
+    {
+      "max_depth": 6,
+      "min_samples_leaf": 10
+    },
+    {
+      "max_depth": null,
+      "min_samples_leaf": 3
+    },
+    {
+      "max_depth": null,
+      "min_samples_leaf": 10
+    },
+    {
+      "max_depth": 3,
+      "min_samples_leaf": 1
+    },
+    {
+      "max_depth": 6,
+      "min_samples_leaf": 1
+    },
+    {
+      "max_depth": null,
+      "min_samples_leaf": 1
+    }
+  ],
+  "grid_extensions": [
+    {
+      "reason": "Starting grid winner at min_samples_leaf=3 (edge); leaf 1 added for every basket. No further extension",
+      "trials": []
+    }
+  ],
+  "dataset_filename": "Final_dataset_selected_baskets.csv",
+  "dataset_sha256": "07c554c4bd1908d0da79492342d20cd752a8663ba4a22b2a0b3ce1dec6504a7c",
+  "package_versions": {
+    "python": "3.13.18",
+    "numpy": "2.5.3",
+    "pandas": "3.0.5",
+    "scikit-learn": "1.9.1",
+    "matplotlib": "3.11.2"
+  }
+}

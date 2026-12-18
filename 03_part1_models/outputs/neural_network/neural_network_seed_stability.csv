@@ -1,0 +1,4 @@
+seed,mean_internal_mae,validation_mae,convergence_status
+42,3599.662082474621,3821.4793273314513,internal: converged; validation fit: converged
+43,3565.459179172416,4028.8762175060065,internal: converged; validation fit: converged
+44,3886.4092712074157,3891.8671845005333,internal: converged; validation fit: converged

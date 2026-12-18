@@ -1,0 +1,1447 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>01_part2_reasoning</title><style>
+body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:1100px;margin:32px auto;padding:0 16px;color:#1f2328;line-height:1.5}
+h1,h2,h3{color:#1f5e34}
+table{border-collapse:collapse;margin:8px 0;font-size:13px}
+th,td{border:1px solid #d0d7de;padding:4px 8px;text-align:right}
+th{background:#f6f8fa}
+.cell{margin:14px 0}
+.in{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;overflow-x:auto;font-size:12.5px}
+.prompt{color:#5b6168;font-size:11px;font-family:monospace}
+.out{padding:6px 10px;overflow-x:auto;font-size:12.5px;border-left:3px solid #b3262e;margin-top:4px}
+.out pre{margin:0;white-space:pre-wrap}
+.err{color:#b3262e}
+img{max-width:100%}
+code{background:#f6f8fa;padding:1px 4px;border-radius:4px}
+</style></head><body><div class="cell"><h1>Part 2: Improved Model Design</h1>
+<p>This notebook explains how the inputs and the target were changed after Part 1. The final results are reported in <code>02_part2_results.ipynb</code>.</p></div><div class="cell"><h2>1. Objective</h2>
+<p>Tomorrow's Jakarta Pusat price is forecast using only information known the evening before. The benchmark is persistence, which assumes that tomorrow's price equals today's price.</p></div><div class="cell"><div class="prompt">In [1]:</div><pre class="in">
+import os, itertools, warnings, numpy as np, pandas as pd, matplotlib.pyplot as plt
+from math import erf, sqrt
+from sklearn.pipeline import make_pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler
+from sklearn.compose import TransformedTargetRegressor
+from sklearn.linear_model import LinearRegression, Lasso, QuantileRegressor
+from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
+from sklearn.neural_network import MLPRegressor
+warnings.filterwarnings(&quot;ignore&quot;); pd.set_option(&quot;display.width&quot;, 200)
+
+DATA_PATH = &quot;../data/Final_dataset_selected_baskets.csv&quot;
+d = pd.read_csv(DATA_PATH, parse_dates=[&quot;date&quot;]).sort_values(&quot;date&quot;).reset_index(drop=True)
+L1 = d.price_lag_1
+d[&quot;dy&quot;] = d.price - L1                                    # tomorrow minus today; also the persistence error
+d[&quot;price_lag_2&quot;] = L1 - d.price_change_1
+d[&quot;rise&quot;] = d.price_change_1.clip(lower=0)
+d[&quot;fall&quot;] = d.price_change_1.clip(upper=0)
+d[&quot;big_fall&quot;] = (d.price_change_1 / d.price_lag_2 &lt;= -0.2).astype(float)
+d[&quot;barat_gap&quot;] = d.jakarta_barat_price_lag_1 / L1 - 1
+d[&quot;barat_vs_normal&quot;] = d.barat_gap - d.barat_gap.rolling(60, min_periods=20).mean()
+FOUR = [&quot;rise&quot;, &quot;fall&quot;, &quot;big_fall&quot;, &quot;barat_vs_normal&quot;]
+B = {&quot;P1&quot;: [&quot;price_lag_1&quot;], &quot;P2&quot;: [&quot;price_change_1&quot;, &quot;price_mean_7&quot;], &quot;P3&quot;: [&quot;jakarta_barat_price_lag_1&quot;],
+     &quot;W&quot;: [&quot;cianjur_rain_30d_lag_1&quot;, &quot;jakarta_rain_hours_lag_2&quot;],
+     &quot;C&quot;: [&quot;garlic_lag1&quot;, &quot;shallot_lag1&quot;, &quot;big_lag1&quot;, &quot;curly_lag1&quot;, &quot;green_lag1&quot;], &quot;H&quot;: [&quot;pre_eid_adha_7&quot;, &quot;ramadan_first_3w&quot;]}
+cols = lambda blocks: sum([B[b] for b in blocks], [])
+FOLDS = [(&quot;2025-01-01&quot;, &quot;2025-04-30&quot;), (&quot;2025-05-01&quot;, &quot;2025-08-31&quot;), (&quot;2025-09-01&quot;, &quot;2025-12-31&quot;),
+         (&quot;2026-01-01&quot;, &quot;2026-04-30&quot;), (&quot;2026-05-01&quot;, &quot;2026-06-30&quot;)]
+INTERNAL_2025 = FOLDS[:3]
+VALIDATION, TEST = (&quot;2026-01-01&quot;, &quot;2026-06-30&quot;), (&quot;2026-07-01&quot;, &quot;2026-10-15&quot;)
+window = lambda a, b: d[(d.date &gt;= a) &amp; (d.date &lt;= b)]
+train = d[d.date &lt;= &quot;2025-12-31&quot;]
+
+imp = lambda: SimpleImputer(strategy=&quot;median&quot;)
+def estimator(model, p, seed=42):
+    if model == &quot;Linear regression&quot;: return make_pipeline(imp(), LinearRegression())
+    if model == &quot;Lasso&quot;: return make_pipeline(imp(), StandardScaler(), Lasso(alpha=p, max_iter=20000))
+    if model == &quot;Median regression&quot;: return make_pipeline(imp(), QuantileRegressor(quantile=0.5, alpha=0, solver=&quot;highs&quot;))
+    if model == &quot;Random forest&quot;: return make_pipeline(imp(), RandomForestRegressor(300, max_depth=p[0], min_samples_leaf=p[1], random_state=seed, n_jobs=-1))
+    if model == &quot;Gradient boosting&quot;: return make_pipeline(imp(), GradientBoostingRegressor(n_estimators=p[0], learning_rate=p[1], max_depth=p[2], random_state=seed))
+    if model == &quot;Neural network&quot;: return TransformedTargetRegressor(regressor=make_pipeline(imp(), StandardScaler(),
+                                       MLPRegressor(hidden_layer_sizes=p[0], alpha=p[1], max_iter=2000, random_state=seed)), transformer=StandardScaler())
+GRIDS = {&quot;Linear regression&quot;: [None], &quot;Lasso&quot;: [0.1, 1, 10, 100, 1000], &quot;Median regression&quot;: [None],
+         &quot;Random forest&quot;: list(itertools.product([3, 6, None], [3, 10])),
+         &quot;Gradient boosting&quot;: list(itertools.product([100, 300], [0.03, 0.1], [1, 2])),
+         &quot;Neural network&quot;: list(itertools.product([(16,), (32,)], [0.001, 0.01]))}
+def forecast(model, p, X, a, b, target=&quot;change&quot;, seed=42):
+    &quot;&quot;&quot;target=&#x27;change&#x27;: learn tomorrow minus today, then add today&#x27;s price. target=&#x27;level&#x27;: learn the price.&quot;&quot;&quot;
+    fit, ev = d[d.date &lt; a], window(a, b)
+    if target == &quot;level&quot;: return ev, estimator(model, p, seed).fit(fit[X], fit.price).predict(ev[X])
+    return ev, ev.price_lag_1.values + estimator(model, p, seed).fit(fit[X], fit.dy).predict(ev[X])
+mean_mae = lambda model, p, X, folds, target=&quot;change&quot;, seed=42: np.mean([np.abs(ev.price.values - pr).mean() for ev, pr in [forecast(model, p, X, a, b, target, seed) for a, b in folds]])
+persist = lambda folds: np.mean([np.abs(window(a, b).dy).mean() for a, b in folds])
+better = lambda m, p: f&quot;{(p - m) / p:+.1%}&quot;            # positive = lower error than persistence
+def nw(e_model, e_base, lags=7):
+    diff = e_model - e_base; n = len(diff); u = diff - diff.mean()
+    v = (u @ u) / n + 2 * sum((1 - k / (lags + 1)) * (u[k:] @ u[:-k]) / n for k in range(1, lags + 1)); se = np.sqrt(v / n)
+    return se, 2 * (1 - 0.5 * (1 + erf(abs(diff.mean() / se) / sqrt(2))))
+print(d.shape, d.date.min().date(), d.date.max().date())
+</pre><div class="out"><pre>(991, 23) 2024-01-15 2026-10-15
+</pre></div></div><div class="cell"><h2>2. Review of Part 1</h2>
+<p>Each model selected its own baskets and predicted the price level.</p></div><div class="cell"><div class="prompt">In [2]:</div><pre class="in">
+WED = {&quot;Lasso&quot;: ([&quot;P1&quot;, &quot;P2&quot;, &quot;P3&quot;, &quot;W&quot;, &quot;H&quot;], 1), &quot;Linear regression&quot;: ([&quot;P1&quot;, &quot;P2&quot;, &quot;P3&quot;, &quot;W&quot;, &quot;H&quot;], None),
+       &quot;Random forest&quot;: ([&quot;P1&quot;, &quot;P3&quot;, &quot;W&quot;, &quot;H&quot;], (6, 1)), &quot;Gradient boosting&quot;: ([&quot;P1&quot;, &quot;P3&quot;], (300, 0.1, 1)), &quot;Neural network&quot;: ([&quot;P1&quot;], ((16,), 0.0001))}
+p25 = persist(INTERNAL_2025)
+rows = [{&quot;model&quot;: m, &quot;inputs&quot;: &quot;+&quot;.join(bl), &quot;n inputs&quot;: len(cols(bl)), &quot;2025 internal MAE&quot;: round(mean_mae(m, p, cols(bl), INTERNAL_2025, &quot;level&quot;), 1)} for m, (bl, p) in WED.items()]
+W = pd.DataFrame(rows); W[&quot;vs persistence&quot;] = W[&quot;2025 internal MAE&quot;].map(lambda v: better(v, p25))
+print(&quot;Persistence, 2025 internal folds:&quot;, round(p25, 1)); W
+</pre><div class="out"><pre>Persistence, 2025 internal folds: 3415.5
+</pre></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>model</th>
+      <th>inputs</th>
+      <th>n inputs</th>
+      <th>2025 internal MAE</th>
+      <th>vs persistence</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>Lasso</td>
+      <td>P1+P2+P3+W+H</td>
+      <td>8</td>
+      <td>3237.2</td>
+      <td>+5.2%</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>Linear regression</td>
+      <td>P1+P2+P3+W+H</td>
+      <td>8</td>
+      <td>3237.6</td>
+      <td>+5.2%</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>Random forest</td>
+      <td>P1+P3+W+H</td>
+      <td>6</td>
+      <td>5472.7</td>
+      <td>-60.2%</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>Gradient boosting</td>
+      <td>P1+P3</td>
+      <td>2</td>
+      <td>5085.6</td>
+      <td>-48.9%</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>Neural network</td>
+      <td>P1</td>
+      <td>1</td>
+      <td>3599.7</td>
+      <td>-5.4%</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><p>Every model had a larger validation error than persistence. Three problems were found. Each model used different inputs. The validation period had much higher prices. Tree models cannot predict prices above their training range.</p></div><div class="cell"><div class="prompt">In [3]:</div><pre class="in">
+rf_team = mean_mae(&quot;Random forest&quot;, (6, 3), cols([&quot;P1&quot;, &quot;P3&quot;, &quot;W&quot;, &quot;H&quot;]), FOLDS, &quot;level&quot;)
+rf_four = mean_mae(&quot;Random forest&quot;, (6, 3), FOUR, FOLDS, &quot;change&quot;)
+print(f&quot;Random forest, Wednesday inputs, price target, five folds: Rp{rf_team:,.0f}&quot;)
+print(f&quot;Random forest, four shared inputs, change target, five folds: Rp{rf_four:,.0f}&quot;)
+print(f&quot;Same model, same settings; only inputs and target changed: Rp{rf_team - rf_four:,.0f} lower error&quot;)
+</pre><div class="out"><pre>Random forest, Wednesday inputs, price target, five folds: Rp5,210
+Random forest, four shared inputs, change target, five folds: Rp3,485
+Same model, same settings; only inputs and target changed: Rp1,725 lower error
+</pre></div></div><div class="cell"><p>The same result was found when five rolling periods were used.</p></div><div class="cell"><div class="prompt">In [4]:</div><pre class="in"># Wednesday approach on the five folds: each model keeps its own basket and settings (picked by the same search on five folds), price target
+FIVE = {&quot;Linear regression&quot;: ([&quot;P1&quot;, &quot;P2&quot;, &quot;H&quot;], None), &quot;Lasso&quot;: ([&quot;P1&quot;, &quot;P2&quot;, &quot;H&quot;], 0.01), &quot;Neural network&quot;: ([&quot;P1&quot;], ((16,), 0.0001)),
+        &quot;Gradient boosting&quot;: ([&quot;P1&quot;, &quot;P3&quot;], (100, 0.1, 2)), &quot;Random forest&quot;: ([&quot;P1&quot;, &quot;P3&quot;], (6, 1))}
+pf5, pv, pt = persist(FOLDS), np.abs(window(*VALIDATION).dy).mean(), np.abs(window(*TEST).dy).mean()
+rows = []
+for m, (bl, p) in FIVE.items():
+    cv = mean_mae(m, p, cols(bl), FOLDS, &quot;level&quot;)
+    rows.append({&quot;model&quot;: m, &quot;own basket&quot;: &quot;+&quot;.join(bl), &quot;5-fold CV MAE&quot;: round(cv, 1), &quot;CV vs persistence&quot;: better(cv, pf5),
+                 &quot;validation vs persistence&quot;: better(mean_mae(m, p, cols(bl), [VALIDATION], &quot;level&quot;), pv),
+                 &quot;test vs persistence&quot;: better(mean_mae(m, p, cols(bl), [TEST], &quot;level&quot;), pt)})
+print(&quot;Persistence, five folds:&quot;, round(pf5, 1)); pd.DataFrame(rows)
+</pre><div class="out"><pre>Persistence, five folds: 3419.3
+</pre></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>model</th>
+      <th>own basket</th>
+      <th>5-fold CV MAE</th>
+      <th>CV vs persistence</th>
+      <th>validation vs persistence</th>
+      <th>test vs persistence</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>Linear regression</td>
+      <td>P1+P2+H</td>
+      <td>3504.9</td>
+      <td>-2.5%</td>
+      <td>-1.4%</td>
+      <td>-5.6%</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>Lasso</td>
+      <td>P1+P2+H</td>
+      <td>3504.9</td>
+      <td>-2.5%</td>
+      <td>-1.4%</td>
+      <td>-5.6%</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>Neural network</td>
+      <td>P1</td>
+      <td>3618.6</td>
+      <td>-5.8%</td>
+      <td>-5.9%</td>
+      <td>-12.7%</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>Gradient boosting</td>
+      <td>P1+P3</td>
+      <td>4774.8</td>
+      <td>-39.6%</td>
+      <td>-21.2%</td>
+      <td>-11.7%</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>Random forest</td>
+      <td>P1+P3</td>
+      <td>5034.5</td>
+      <td>-47.2%</td>
+      <td>-36.3%</td>
+      <td>-25.2%</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><h2>3. Revised Approach</h2>
+<table>
+<thead>
+<tr>
+<th>Change</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>One shared set of inputs</td>
+<td>Differences then come only from the model</td>
+</tr>
+<tr>
+<td>Weak inputs removed</td>
+<td>They had no link with tomorrow's change</td>
+</tr>
+<tr>
+<td>Median regression added</td>
+<td>It minimises absolute error, which matches MAE</td>
+</tr>
+<tr>
+<td>Daily change predicted</td>
+<td>Trees can then handle new price levels</td>
+</tr>
+<tr>
+<td>Five rolling periods used</td>
+<td>One unusual period cannot decide the result</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rise</td>
+<td>Yesterday's change if positive, otherwise 0</td>
+</tr>
+<tr>
+<td>Fall</td>
+<td>Yesterday's change if negative, otherwise 0</td>
+</tr>
+<tr>
+<td>Big Fall</td>
+<td>1 if yesterday's fall was 20% or more</td>
+</tr>
+<tr>
+<td>Barat vs Normal</td>
+<td>Barat to Pusat price gap minus its 60-day average</td>
+</tr>
+</tbody>
+</table></div><div class="cell"><div class="prompt">In [5]:</div><pre class="in"># Report Appendix C.1 and C.2: price movements and neighbouring market gaps (training data unless stated)
+pct = train.price_change_1 / train.price_lag_2; nxt = train.dy
+allv = pd.read_csv(&quot;../data/Final_dataset_all_variables.csv&quot;, parse_dates=[&quot;date&quot;]).set_index(&quot;date&quot;)   # other municipalities are in this file
+area_lag = lambda a, frame: frame.date.map(allv[f&quot;jakarta_{a}_price_lag_1&quot;])
+half_up = lambda v: int(np.floor(v + 0.5))
+BINS = [(&quot;10% to 20% fall&quot;, (pct &lt;= -.10) &amp; (pct &gt; -.20)), (&quot;3% to 10% fall&quot;, (pct &lt;= -.03) &amp; (pct &gt; -.10)), (&quot;0% to 3% fall&quot;, (pct &lt; 0) &amp; (pct &gt; -.03)),
+        (&quot;No change&quot;, pct == 0), (&quot;0% to 3% rise&quot;, (pct &gt; 0) &amp; (pct &lt; .03)), (&quot;3% to 10% rise&quot;, (pct &gt; .03) &amp; (pct &lt;= .10)), (&quot;10% to 20% rise&quot;, (pct &gt; .10) &amp; (pct &lt;= .20))]
+display(pd.DataFrame([{&quot;yesterday&#x27;s move&quot;: k, &quot;days&quot;: int(m.sum()), &quot;median next-day change (Rp)&quot;: half_up(nxt[m].median()),
+                       &quot;mean next-day change (Rp)&quot;: half_up(nxt[m].mean())} for k, m in BINS]))                                  # Table C1
+X = np.column_stack([np.ones(len(train)), train.rise, train.fall]); b = np.linalg.lstsq(X, nxt.values, rcond=None)[0]
+print(f&quot;Share of a fall recovered next day: {-b[2]:.0%} | share of a rise reversed: {-b[1]:.0%}&quot;)
+
+fall_size = -pct
+FALL_BINS = [(&quot;Below 5%&quot;, (pct &lt; 0) &amp; (fall_size &lt; .05)), (&quot;5% to below 10%&quot;, (fall_size &gt;= .05) &amp; (fall_size &lt; .10)),
+             (&quot;10% to below 15%&quot;, (fall_size &gt;= .10) &amp; (fall_size &lt; .15)), (&quot;15% to below 20%&quot;, (fall_size &gt;= .15) &amp; (fall_size &lt; .20)), (&quot;20% or more&quot;, fall_size &gt;= .20)]
+display(pd.DataFrame([{&quot;size of yesterday&#x27;s fall&quot;: k, &quot;days&quot;: int(m.sum()), &quot;median share recovered&quot;: f&quot;{(-(nxt[m] / train.price_change_1[m])).median():.0%}&quot;,
+                       &quot;share of days followed by a rise&quot;: f&quot;{(nxt[m] &gt; 0).mean():.0%}&quot;} for k, m in FALL_BINS]))                     # Table C2
+ev = d[d.price_change_1 / d.price_lag_2 &lt;= -0.20]
+display(pd.DataFrame({&quot;day predicted&quot;: ev.date.dt.strftime(&quot;%d %b %Y&quot;), &quot;yesterday&#x27;s fall&quot;: (-100 * ev.price_change_1 / ev.price_lag_2).round(0).astype(int).astype(str) + &quot;%&quot;,
+                      &quot;next-day change (Rp)&quot;: ev.dy.round(0).astype(int)}).reset_index(drop=True))                                  # Table C3 (full dataset)
+
+ok_corr = lambda x, y=nxt: np.corrcoef(x[x.notna() &amp; y.notna()], y[x.notna() &amp; y.notna()])[0, 1]
+AREAS = [&quot;barat&quot;, &quot;timur&quot;, &quot;selatan&quot;, &quot;utara&quot;]
+display(pd.DataFrame([{&quot;market&quot;: a.title(), &quot;absolute price&quot;: round(ok_corr(area_lag(a, train)), 2) + 0.0,
+                       &quot;price gap to Pusat&quot;: round(ok_corr(area_lag(a, train) / train.price_lag_1 - 1), 2)} for a in AREAS]))   # Table C4
+allp = pd.read_csv(&quot;../data/price_features_all_areas.csv&quot;, parse_dates=[&quot;date&quot;])
+cal = allp[(allp.city == &quot;jakarta_pusat&quot;) &amp; (allp.date &gt;= &quot;2024-01-15&quot;) &amp; (allp.date &lt;= &quot;2025-12-31&quot;)]
+display(pd.DataFrame({a.title(): cal[f&quot;jakarta_{a}_price_lag_1&quot;] / cal.price_lag_1 - 1 for a in AREAS}).corr().round(2))         # Table C5 (calendar days)
+rows = []
+for w in [20, 30, 45, 60, 90, 120]:
+    v = d.barat_gap - d.barat_gap.rolling(w, min_periods=20).mean(); r = {&quot;window (days)&quot;: w}
+    for lab, m in [(&quot;2024 to 2025&quot;, d.date &lt;= &quot;2025-12-31&quot;), (&quot;2024 only&quot;, d.date.dt.year == 2024), (&quot;2025 only&quot;, d.date.dt.year == 2025)]:
+        r[lab] = round(ok_corr(v[m], d.dy[m]), 2)
+    rows.append(r)
+display(pd.DataFrame(rows))                                                                                                         # Table C6
+g = 100 * train.barat_gap
+print(f&quot;Barat gap in training: average {g.mean():.1f}%, range {g.min():.0f}% to {g.max():.0f}% | days without a 60-day normal: {d.barat_vs_normal.isna().sum()}&quot;)</pre><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>yesterday's move</th>
+      <th>days</th>
+      <th>median next-day change (Rp)</th>
+      <th>mean next-day change (Rp)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>10% to 20% fall</td>
+      <td>24</td>
+      <td>500</td>
+      <td>1002</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>3% to 10% fall</td>
+      <td>136</td>
+      <td>635</td>
+      <td>800</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>0% to 3% fall</td>
+      <td>119</td>
+      <td>0</td>
+      <td>-271</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>No change</td>
+      <td>144</td>
+      <td>0</td>
+      <td>-179</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>0% to 3% rise</td>
+      <td>113</td>
+      <td>-97</td>
+      <td>-709</td>
+    </tr>
+    <tr>
+      <th>5</th>
+      <td>3% to 10% rise</td>
+      <td>129</td>
+      <td>0</td>
+      <td>-384</td>
+    </tr>
+    <tr>
+      <th>6</th>
+      <td>10% to 20% rise</td>
+      <td>27</td>
+      <td>-611</td>
+      <td>-445</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><pre>Share of a fall recovered next day: 39% | share of a rise reversed: 2%
+</pre></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>size of yesterday's fall</th>
+      <th>days</th>
+      <th>median share recovered</th>
+      <th>share of days followed by a rise</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>Below 5%</td>
+      <td>181</td>
+      <td>0%</td>
+      <td>48%</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>5% to below 10%</td>
+      <td>74</td>
+      <td>24%</td>
+      <td>55%</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>10% to below 15%</td>
+      <td>18</td>
+      <td>7%</td>
+      <td>50%</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>15% to below 20%</td>
+      <td>6</td>
+      <td>4%</td>
+      <td>50%</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>20% or more</td>
+      <td>6</td>
+      <td>74%</td>
+      <td>67%</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>day predicted</th>
+      <th>yesterday's fall</th>
+      <th>next-day change (Rp)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>30 Jan 2025</td>
+      <td>24%</td>
+      <td>19000</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>25 Mar 2025</td>
+      <td>28%</td>
+      <td>27500</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>29 Mar 2025</td>
+      <td>34%</td>
+      <td>39333</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>22 Apr 2025</td>
+      <td>27%</td>
+      <td>-1833</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>29 Apr 2025</td>
+      <td>20%</td>
+      <td>-1250</td>
+    </tr>
+    <tr>
+      <th>5</th>
+      <td>03 May 2025</td>
+      <td>23%</td>
+      <td>8331</td>
+    </tr>
+    <tr>
+      <th>6</th>
+      <td>11 Feb 2026</td>
+      <td>32%</td>
+      <td>31667</td>
+    </tr>
+    <tr>
+      <th>7</th>
+      <td>13 Sep 2026</td>
+      <td>30%</td>
+      <td>15000</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>market</th>
+      <th>absolute price</th>
+      <th>price gap to Pusat</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>Barat</td>
+      <td>0.02</td>
+      <td>0.48</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>Timur</td>
+      <td>0.00</td>
+      <td>0.39</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>Selatan</td>
+      <td>-0.02</td>
+      <td>0.33</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>Utara</td>
+      <td>-0.04</td>
+      <td>0.19</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>Barat</th>
+      <th>Timur</th>
+      <th>Selatan</th>
+      <th>Utara</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>Barat</th>
+      <td>1.00</td>
+      <td>0.61</td>
+      <td>0.43</td>
+      <td>0.15</td>
+    </tr>
+    <tr>
+      <th>Timur</th>
+      <td>0.61</td>
+      <td>1.00</td>
+      <td>0.59</td>
+      <td>0.48</td>
+    </tr>
+    <tr>
+      <th>Selatan</th>
+      <td>0.43</td>
+      <td>0.59</td>
+      <td>1.00</td>
+      <td>0.42</td>
+    </tr>
+    <tr>
+      <th>Utara</th>
+      <td>0.15</td>
+      <td>0.48</td>
+      <td>0.42</td>
+      <td>1.00</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>window (days)</th>
+      <th>2024 to 2025</th>
+      <th>2024 only</th>
+      <th>2025 only</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>20</td>
+      <td>0.44</td>
+      <td>0.43</td>
+      <td>0.45</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>30</td>
+      <td>0.47</td>
+      <td>0.47</td>
+      <td>0.48</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>45</td>
+      <td>0.48</td>
+      <td>0.47</td>
+      <td>0.50</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>60</td>
+      <td>0.48</td>
+      <td>0.47</td>
+      <td>0.50</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>90</td>
+      <td>0.48</td>
+      <td>0.47</td>
+      <td>0.49</td>
+    </tr>
+    <tr>
+      <th>5</th>
+      <td>120</td>
+      <td>0.48</td>
+      <td>0.48</td>
+      <td>0.49</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><pre>Barat gap in training: average -6.1%, range -33% to 49% | days without a 60-day normal: 19
+</pre></div></div><div class="cell"><p>Falls were partly reversed the next day, while rises were not. Barat's price alone was not linked to the next change (0.02), but its gap to Pusat was (0.48).</p>
+<h2>4. Inputs Not Used</h2></div><div class="cell"><div class="prompt">In [6]:</div><pre class="in">
+EID = pd.to_datetime([&quot;2024-04-10&quot;, &quot;2025-03-31&quot;, &quot;2026-03-20&quot;])
+d[&quot;post_eid_21&quot;] = d.date.apply(lambda t: float(any(0 &lt;= (t - e).days &lt;= 21 for e in EID)))
+train = d[d.date &lt;= &quot;2025-12-31&quot;]
+# Report Table C7: absolute correlation of every candidate input with the next-day change (training data, missing values filled with the training median)
+CANDS = {&quot;Barat gap vs its 60-day normal&quot;: train.barat_vs_normal, &quot;Timur gap to Pusat&quot;: area_lag(&quot;timur&quot;, train) / train.price_lag_1 - 1,
+         &quot;Selatan gap to Pusat&quot;: area_lag(&quot;selatan&quot;, train) / train.price_lag_1 - 1, &quot;Big Fall (20% or more)&quot;: train.big_fall,
+         &quot;Yesterday&#x27;s change (Rise and Fall)&quot;: train.price_change_1, &quot;Utara gap to Pusat&quot;: area_lag(&quot;utara&quot;, train) / train.price_lag_1 - 1,
+         &quot;7-day average minus today&#x27;s price&quot;: train.price_mean_7 - train.price_lag_1, &quot;Jakarta rain hours&quot;: train.jakarta_rain_hours_lag_2,
+         &quot;Cianjur 30-day rainfall&quot;: train.cianjur_rain_30d_lag_1, &quot;Garlic price&quot;: train.garlic_lag1, &quot;Shallot price&quot;: train.shallot_lag1,
+         &quot;Ramadan weeks 1 to 3&quot;: train.ramadan_first_3w, &quot;Week before Eid al-Adha&quot;: train.pre_eid_adha_7, &quot;Curly chili price&quot;: train.curly_lag1,
+         &quot;Green chili price&quot;: train.green_lag1, &quot;Big chili price&quot;: train.big_lag1}
+corr_rows = [{&quot;candidate input&quot;: k, &quot;absolute correlation&quot;: round(abs(np.corrcoef(v.fillna(v.median()), train.dy)[0, 1]), 2)} for k, v in CANDS.items()]
+display(pd.DataFrame(corr_rows).sort_values(&quot;absolute correlation&quot;, ascending=False).reset_index(drop=True))
+p5 = persist(FOLDS); add_rows = []
+for lab, X in {&quot;four inputs&quot;: FOUR, &quot;+ rain&quot;: FOUR + B[&quot;W&quot;], &quot;+ team holidays&quot;: FOUR + B[&quot;H&quot;], &quot;+ 21 days after Eid al-Fitr&quot;: FOUR + [&quot;post_eid_21&quot;]}.items():
+    cv = mean_mae(&quot;Median regression&quot;, None, X, FOLDS)
+    ev, pr = forecast(&quot;Median regression&quot;, None, X, *VALIDATION)
+    add_rows.append({&quot;median regression inputs&quot;: lab, &quot;5-fold CV vs persistence&quot;: better(cv, p5),
+                     &quot;validation vs persistence&quot;: better(np.abs(ev.price.values - pr).mean(), np.abs(ev.dy).mean())})
+pd.DataFrame(add_rows)
+</pre><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>candidate input</th>
+      <th>absolute correlation</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>Barat gap vs its 60-day normal</td>
+      <td>0.48</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>Timur gap to Pusat</td>
+      <td>0.39</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>Selatan gap to Pusat</td>
+      <td>0.33</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>Big Fall (20% or more)</td>
+      <td>0.28</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>Yesterday's change (Rise and Fall)</td>
+      <td>0.21</td>
+    </tr>
+    <tr>
+      <th>5</th>
+      <td>Utara gap to Pusat</td>
+      <td>0.19</td>
+    </tr>
+    <tr>
+      <th>6</th>
+      <td>7-day average minus today's price</td>
+      <td>0.14</td>
+    </tr>
+    <tr>
+      <th>7</th>
+      <td>Jakarta rain hours</td>
+      <td>0.07</td>
+    </tr>
+    <tr>
+      <th>8</th>
+      <td>Cianjur 30-day rainfall</td>
+      <td>0.05</td>
+    </tr>
+    <tr>
+      <th>9</th>
+      <td>Garlic price</td>
+      <td>0.04</td>
+    </tr>
+    <tr>
+      <th>10</th>
+      <td>Shallot price</td>
+      <td>0.04</td>
+    </tr>
+    <tr>
+      <th>11</th>
+      <td>Ramadan weeks 1 to 3</td>
+      <td>0.04</td>
+    </tr>
+    <tr>
+      <th>12</th>
+      <td>Week before Eid al-Adha</td>
+      <td>0.04</td>
+    </tr>
+    <tr>
+      <th>13</th>
+      <td>Curly chili price</td>
+      <td>0.03</td>
+    </tr>
+    <tr>
+      <th>14</th>
+      <td>Green chili price</td>
+      <td>0.03</td>
+    </tr>
+    <tr>
+      <th>15</th>
+      <td>Big chili price</td>
+      <td>0.01</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>median regression inputs</th>
+      <th>5-fold CV vs persistence</th>
+      <th>validation vs persistence</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>four inputs</td>
+      <td>+1.8%</td>
+      <td>+0.3%</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>+ rain</td>
+      <td>+1.7%</td>
+      <td>-0.1%</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>+ team holidays</td>
+      <td>+1.1%</td>
+      <td>-1.3%</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>+ 21 days after Eid al-Fitr</td>
+      <td>+1.4%</td>
+      <td>-1.1%</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><p>Rainfall, holidays and commodity prices had links below 0.1 with tomorrow's change. Adding them increased the error.</p></div><div class="cell"><h2>5. Predicting the Daily Change</h2>
+<p>The forecast equals today's price plus the predicted change. Five test days are shown as examples.</p></div><div class="cell"><div class="prompt">In [7]:</div><pre class="in">
+fit, ev = d[d.date &lt; TEST[0]], window(*TEST)
+m = estimator(&quot;Median regression&quot;, None).fit(fit[FOUR], fit.dy)
+demo = ev[[&quot;date&quot;, &quot;price_lag_1&quot;, &quot;price&quot;]].copy()
+demo[&quot;model&#x27;s change&quot;] = m.predict(ev[FOUR]).round(0)
+demo[&quot;forecast = today + change&quot;] = (demo.price_lag_1 + demo[&quot;model&#x27;s change&quot;]).round(0)
+demo[&quot;error (Rp)&quot;] = (demo.price - demo[&quot;forecast = today + change&quot;]).abs().round(0)
+demo = demo.rename(columns={&quot;price_lag_1&quot;: &quot;today&#x27;s price&quot;, &quot;price&quot;: &quot;tomorrow&#x27;s actual price (Y)&quot;})
+demo.iloc[[0, 20, 40, 60, 80]]
+</pre><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>date</th>
+      <th>today's price</th>
+      <th>tomorrow's actual price (Y)</th>
+      <th>model's change</th>
+      <th>forecast = today + change</th>
+      <th>error (Rp)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>884</th>
+      <td>2026-07-01</td>
+      <td>70000.0</td>
+      <td>63333.0</td>
+      <td>-3333.0</td>
+      <td>66667.0</td>
+      <td>3334.0</td>
+    </tr>
+    <tr>
+      <th>904</th>
+      <td>2026-07-21</td>
+      <td>56667.0</td>
+      <td>53333.0</td>
+      <td>-786.0</td>
+      <td>55881.0</td>
+      <td>2548.0</td>
+    </tr>
+    <tr>
+      <th>924</th>
+      <td>2026-08-10</td>
+      <td>53333.0</td>
+      <td>57500.0</td>
+      <td>1413.0</td>
+      <td>54746.0</td>
+      <td>2754.0</td>
+    </tr>
+    <tr>
+      <th>944</th>
+      <td>2026-08-30</td>
+      <td>55000.0</td>
+      <td>55000.0</td>
+      <td>4032.0</td>
+      <td>59032.0</td>
+      <td>4032.0</td>
+    </tr>
+    <tr>
+      <th>964</th>
+      <td>2026-09-19</td>
+      <td>78333.0</td>
+      <td>80000.0</td>
+      <td>197.0</td>
+      <td>78530.0</td>
+      <td>1470.0</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><h2>6. Model Comparison</h2></div><div class="cell"><div class="prompt">In [8]:</div><pre class="in">
+chosen, rows = {}, []
+pf = [np.abs(window(a, b).dy).mean() for a, b in FOLDS]
+for model in GRIDS:
+    best = None
+    for p in GRIDS[model]:
+        maes = [np.abs(ev.price.values - pr).mean() for ev, pr in [forecast(model, p, FOUR, a, b) for a, b in FOLDS]]
+        if best is None or np.mean(maes) &lt; best[0]: best = (np.mean(maes), p, maes)
+    cv, p, maes = best; chosen[model] = p
+    rows.append({&quot;model&quot;: model, &quot;setting&quot;: str(p), &quot;mean CV MAE&quot;: round(cv, 1), &quot;vs persistence&quot;: better(cv, np.mean(pf)), &quot;folds won&quot;: sum(m &lt; q for m, q in zip(maes, pf))})
+rows.append({&quot;model&quot;: &quot;Persistence (copy yesterday)&quot;, &quot;setting&quot;: &quot;-&quot;, &quot;mean CV MAE&quot;: round(np.mean(pf), 1), &quot;vs persistence&quot;: &quot;0.0%&quot;, &quot;folds won&quot;: &quot;-&quot;})
+CV = pd.DataFrame(rows).sort_values(&quot;mean CV MAE&quot;).reset_index(drop=True)
+WINNER = CV[~CV.model.str.startswith(&quot;Persistence&quot;)].iloc[0].model
+print(&quot;Selected:&quot;, WINNER); CV
+</pre><div class="out"><pre>Selected: Median regression
+</pre></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>model</th>
+      <th>setting</th>
+      <th>mean CV MAE</th>
+      <th>vs persistence</th>
+      <th>folds won</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>Median regression</td>
+      <td>None</td>
+      <td>3358.8</td>
+      <td>+1.8%</td>
+      <td>4</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>Neural network</td>
+      <td>((32,), 0.001)</td>
+      <td>3399.1</td>
+      <td>+0.6%</td>
+      <td>4</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>Lasso</td>
+      <td>100</td>
+      <td>3410.0</td>
+      <td>+0.3%</td>
+      <td>4</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>Gradient boosting</td>
+      <td>(100, 0.03, 1)</td>
+      <td>3415.1</td>
+      <td>+0.1%</td>
+      <td>3</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>Linear regression</td>
+      <td>None</td>
+      <td>3416.9</td>
+      <td>+0.1%</td>
+      <td>3</td>
+    </tr>
+    <tr>
+      <th>5</th>
+      <td>Persistence (copy yesterday)</td>
+      <td>-</td>
+      <td>3419.3</td>
+      <td>0.0%</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <th>6</th>
+      <td>Random forest</td>
+      <td>(3, 3)</td>
+      <td>3444.9</td>
+      <td>-0.7%</td>
+      <td>3</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><div class="prompt">In [9]:</div><pre class="in">
+fig, ax = plt.subplots(figsize=(9, 4.6)); t = CV.iloc[::-1]
+colors = [&quot;#d6604d&quot; if m == WINNER else (&quot;0.35&quot; if m.startswith(&quot;Persistence&quot;) else &quot;0.75&quot;) for m in t.model]
+ax.barh(t.model, t[&quot;mean CV MAE&quot;], color=colors)
+for y, (v, r) in enumerate(zip(t[&quot;mean CV MAE&quot;], t[&quot;vs persistence&quot;])): ax.text(v + 40, y, f&quot;{v:,.0f}  ({r})&quot;, va=&quot;center&quot;, fontsize=9)
+ax.set_xlim(0, t[&quot;mean CV MAE&quot;].max() * 1.25); ax.set_xlabel(&quot;Mean MAE over five folds (Rp per kg); brackets: lower error than persistence&quot;)
+ax.set_title(f&quot;Same four inputs for every model: {WINNER} lowest&quot;, loc=&quot;left&quot;, fontsize=11)
+ax.spines[[&quot;top&quot;, &quot;right&quot;]].set_visible(False); plt.tight_layout(); plt.show()
+print(&quot;Seed check (settings fixed):&quot;)
+pd.DataFrame([{&quot;model&quot;: m, **{f&quot;seed {s}&quot;: round(mean_mae(m, chosen[m], FOUR, FOLDS, seed=s), 1) for s in (42, 43, 44)}} for m in [&quot;Random forest&quot;, &quot;Gradient boosting&quot;, &quot;Neural network&quot;]])
+</pre><div class="out"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAA3oAAAHCCAYAAAC5VbtJAAAAOnRFWHRTb2Z0d2FyZQBNYXRwbG90bGliIHZlcnNpb24zLjExLjIsIGh0dHBzOi8vbWF0cGxvdGxpYi5vcmcvgI3uAAAAAAlwSFlzAAAPYQAAD2EBqD+naQAAlgRJREFUeJzt3QWYVcX/+PFBwgBBURTFVuwWu1BEVOzuwu7u7u6Or63Y3S0GiiKKnRjYooSt3P/znt8z93/27t3du8suu3t4v55nlb333BNzzzk7n/nMzGlTKBQKQZIkSZKUG5M19w5IkiRJkhqXgZ4kSZIk5YyBniRJkiTljIGeJEmSJOWMgZ4kSZIk5YyBniRJkiTljIGeJEmSJOWMgZ4kSZIk5YyBniRJkiTljIGe1Iz++++/8NJLL4XbbrstPPHEE+Gnn35qVd/H77//Hh5++OHwv//9LwwZMqTZ9uOFF14Ijz76aMibllK++j8//vhjuOaaa8K4ceMmyvk5ePDguL3HH3+87Pt33313fH/48OFNcmx5va6aw9dffx3L96+//srl9iS1TAZ6UjN58cUXQ8+ePcO2224b7r///nDRRReFpZZaKuy8886t4jsZO3ZsWHjhhcNJJ50Ug9Wvvvqq2faFQOjcc88Nze25556rsVLemstX/+fTTz8Nu+66a70bZBp6fg4cODBub8sttwx//vlnlfdGjhwZNt988/h+Y5xz5Y6tpVxXefDOO+/E8uW6zuP2Gor7GgHp33//3dy7IuVSu+beAWlStd1224V55503PPLII6Ft27bxtX/++SfccsstoTV4+umnw5dffhnef//9MPnkkzfrvqy66qrhl19+Cc2NCgsV5X79+uWqfNV8evToEe8LDzzwQAzskptvvjksvvjiYejQobm/rvJg1llnDQMGDAhTTDFFc+9Ki/LWW2/FgHTTTTcNHTp0aO7dkXLHQE9qBv/++2+sxO+4447FIA/t27ePr2XRZY8/hphqqqnCPPPME5ZeeunQpk2bKkFBoVAIyy67bHj99dfDN998EyuBCy20UHz9lVdeCZ999lmYa665wgorrFB2n954440YVEw99dRh9dVXj/+vyVNPPRXuu+++0K5du3DTTTfF1zbZZJMw7bTTxmMbNGhQbKmdccYZY2UxW7mhK+I000wTVlxxxeJr33//fXjwwQfD1ltvHY+x9Jief/758MMPP8TKQOfOnavtz9xzzx1+++23auXBsb722mvhu+++C4ssskgsj6zsNijnb7/9NvTq1SvMN998VZarZJ/p5kZWhBZ0Aj6wLr4HfPjhh+Htt98OU045Zdxet27dmqR861NudX33BBG8vs0221TrUnrrrbeGPn36hDnnnLPO9dS0X2S0v/jii5jVzuK7pDvzGmusEeaYY46y+zyh53xd5Yg//vgjfhejR48Oiy22WI3lV9exl2JfaeBZZ511wswzz1zrejkHNttss3DjjTdWCfQ4L6gg1xTo1bU/lRxb6XVVn3tRXddeObWdu+wv3xfr4zvlWsxuF9xT6SlBwMD3+fnnn8dreoMNNiguw7W52mqrxfvuq6++GpfdaKON4nssS/ac7o7LL7983E4WQS/vUyYc04ILLljx+126dAnLLbdcvMdnffDBB/G74nWOicA+GTFiRPyOdtppp5ihY9npp58+HhvnRUPUtD3KnQwuZZOOm3sWZb7WWmuFWWaZJb7GfnAf476XNLTc6F7KkIV0PnNv7Nq1a9h4440bdGySyihIaharr756Yfrppy9cfvnlhU8++aQwfvz4ssvdfffdhQEDBsSfLbbYojDzzDMXVlhhhcLYsWOLy2yyySaFnj17FmadddbChhtuWOjbt2+hTZs2hRNPPLGw8sorF1ZaaaXC5ptvXph66qkLu+66a5X1//zzz4XVVlutMM000xQ22mijwrLLLluYccYZC0OHDq1x3y+55JK4znbt2hX3beTIkYUvv/yysMACC8T9YHvzzjtvoUePHoVhw4YVP7vqqqsWdt999yrrGzRoUIHb0VdffVXlmOaff/7C3HPPXejfv3/cxg8//FB2f3bYYYdCnz59qn12vvnmK6y33nqFDTbYoNC+ffvCqaeeWuVzLMcyc8wxR2GdddYp9OvXLx5T6XKV7PP//ve/uK+zzDJLsUweeuih+N6+++5b6Ny5c2HjjTeOZcxyt956a5OUb33Kra7v/oUXXojH+NZbb1X53PXXXx/LM623knOo3H498cQTcf1Dhgypsv4rr7yyMMUUU8T11mRCzvlKyvGzzz6L5wX7yzL8m3OM/f38888rLsNy5+eTTz4Z18P/a7P//vsXZp999sKbb74Zz4Xvvvsuvk558fv3338f13P22WfXa38qPbbS/a70XlTJtVfTd1ru3OU87N69e/y+2V+uMfbr999/L36W64/trLLKKvF8YJlevXoVllpqqSrb4Bh79+4dj3nLLbeM5wv4P5/nPfa5Y8eOhbPOOqv4Oc7VTp06xXvB1ltvXVh00UULW221VcXvP/roo3HbP/74Y/G1XXbZpTDllFPGcuLvQYcOHQrnn39+8f0777wzfmattdYqLL300nF/Z5pppvjvP//8s9aybMj2Fl544cLhhx9e/H3PPfeM6zjttNOKr2233XaFtddeu/j7hJTbO++8U1hzzTXjNlgv3/dxxx1X63FJqh8DPamZ8Ad4n332iRUY/tB17do1VqyyFa1yqNwstNBChRNOOKFKBYk/2tkKOZVb1nvGGWcUX3v44YfjawSW2c8ScI4YMaL42m677VZYcsklaww+cfXVV8c/6lnrr79+YbHFFiuMGTMm/v7XX3/FCtkSSyxR+O+//+od6FFxf/HFFwt1KRfoUR7Zyu1ll10WKyTjxo2rshzbve+++4qv3XTTTYXJJpus8Pbbbxdfq3Sft9lmmxgsZv30009xuaeeeqr42m+//VZ45plnaj2mhpZvfcqtku+eyjUBRxaVaYLW+qynpv1aZpllCjvvvHOV1zgevtO69r2h53wl5UhlePnlly/88ccf8XfOm8UXX7xaMFTJsZeen++9916s1PL/SgI9LLLIIoXzzjuv2HCw7rrrxn+XBnqV7E+lx1a63/W5F9V17ZVT7hwZNWpUYdppp41BxN9//x1f++WXX2IwmIJHAmCCidNPP734uRQclwv0CCZHjx5dLaC69tpri689/fTThbZt2xa/ozXWWCMGSlmpIaeS90sDLxp6uM+88sorxWUuvfTSuM1070n7dcwxxxSX+eabb2IjyA033FBrWTZkewceeGA8T5J55pknXus0HCQEmueee26jlduDDz4Y18F3KqnxGehJLcCnn35auOaaawpzzjlnoUuXLjHjkEUrPX+4yaQQANAam21VpYLEH+Qs/vjyB5SKUnY9vPbII4/E3/njyh//k046qcpnqeyx3Ouvv15xIELwQiWNlvWsxx9/PK4r/eGvT6BHy3UlygV6peVB6zHbGD58eJXlyDyUIhtw7LHHNkqgR7aDihkt1dkMRF0aWr6Vllul3z2t+QQOBEMgYGI/UmWt0vXUtF9UWMkypIre4MGD4+f4f20aes5XUo4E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O1X5/FNPPRW22GKLsPLKK4e99947fPvtt/X6Ni644IIwYMCAGt/ffffdwzPPPFP2vbfeeqvKvtW0XE37y3G/+OKLxfd++OGHeHxrrLFGuPnmm6t8bvDgwdXqfVNPPXVYf/31w+WXXx7yyECvER155JFhvfXWC8cdd1y193bcccf43qWXXhoa2yqrrBLmnnvuRl9v3s0111xh1VVXbe7dkCRJiu64445w9dVXh4022iiccMIJ4bfffgsrrLBC+PHHHxu0/NixY2MvsCuuuKL4c/jhhxc//+CDD8b66UorrRROPvnk8Ouvv8aA8Y8//qjoG/nyyy/Dq6++GtZdd90al/nwww/DqFGjyr5H/TXt13vvvVfjcslLL70U1l577RgUnnbaaWH++ecPffr0CcOGDYvvE8hNOeWU4aCDDgqHHHJIMcHy119/hT322CMGsqUI9LIJlDxp19w7kDdcXKSwL7rootCpU6f42rvvvht/FltssbL9mt9+++3w888/h3nnnTfMMsss1ZYZN25ceO2118IMM8wQT+hSm222WejRo0fxd5alRaNNmzZhxhlnDAsuuGCYaqqpqnzm2WefjRdX165d40UwxRRThEUXXTS0bdu2xmNLn6H148033wzTTTdd8Zh+//33MHTo0DDZZJOFhRdeOHTu3Lna50mL08W0Z8+eoXv37rEFikCL9XEjev7550Pfvn3DV199FVujFl988bj/oHWJGwBlsMACC4R27aqeutyY3nnnnXhxL7LIIqFDhw51vse/p5lmmmr7+dFHH8V95bug7LK4WX7//fdh+eWXjzcubqSUW7n1SJIk1QdBx+abb178naxVx44dY68x3mvI8tSZCIzKIQFBMoLeYVhxxRXDzDPPHAOf0sxfOWTT6LLZpUuXBn3R1JXTvlGHrCSbt8wyy4RDDz20eLyMs3v66adjvZHjJnM366yzhv79+8d/U987/vjjY315oYUWqrbOpZdeOgas/Mw222whTwz0Ghkn0z///BNuv/32Yhr7mmuuiRchgUHpGDFaYAhyZp999tgawUlIqwZBGjhBaWkhqCIg+u+//2Lgl8XFue2228aWCzz88MMxVU8QyUlLMMIFSwtNsuuuu8agkQBozjnnjEEUARgp82yQlMVn5ptvvhiY8n9abwj06Da62267xQxZ+/btw/vvvx/7O2+55ZbFz9JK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ZN98882www47hNbOQE+N6vPPPw8vvPBCrkv1k08+CS+99FJz74YkSVKLNXz48HD77beH1VZbLbQ2SyyxRHj77bfDE088EVozA71W4Ouvvw4PPfRQeO+996q998gjj4RvvvkmtBT3339/2GuvvZp8O5999lkYNGhQaA4DBw4MBx98cLNsW5IkTZqGDRsWdtlll7DqqquG7bffPrz22msTtDyB2I477hhWXnnlsN1224V33323Xu/X5eKLLw7bbLNN6NChQ9n3zz777HDVVVfV+Pkffvgh7LPPPmGllVYKm2++eXj11Vfr3OYdd9wRNtxww7DGGmuEq6++uvj6H3/8EQ455JAYdJ5xxhmhUCgU36MevfHGG4d//vmnyrp22mmncOGFF4bWzECvFXjqqafCeuutF9Zaa63w559/Vnlv/fXXz30GrZx77rkn7Lvvvs29G5IkSU3unXfeCfvvv39YZZVVwsknnxxmn332+O+hQ4c2aPn3338/LLPMMqFHjx7hlFNOCbPMMksMqL744ouK3q/L+PHjw5133hnrqTVhXTUlKwi6CNZGjBgRjj/++DDffPPFIK22YPOoo44KBx10UNzmcccdF7tf3nXXXfG9M888MyZMjj322HDrrbfGgDDZY489YiDcvn37KutjPXQ7/fXXX0Nr1a65d0CV4eTjpL/kkktii0Rtvv3223gyzzDDDGGBBRYI7dr9/6+Z13/77bew9NJLF1/78ssvw6efflpMrdM18fvvvw/LLbdcvEhoUVlnnXXixZhuEB07dgzzzz9/mGmmmer1FaZ1L7/88uHDDz8MP/74Y1h00UXDNNNMU/FxkOHkBjRmzJiY6cS8884bPvroo9CnT58w5ZRTxtfI+PEZtoWxY8eG559/PvTr1694MfMZbiLcwBZccMGy+1paDuW89dZbcX/XXHPNMNlktp9IkqTG07Nnz/Dcc8+FNm3axN8J2qgDPfbYY2HJJZes9/LXXntt6NWrVzj11FPj+2T9qDdddNFF4dxzz63z/boQaFLvogtkQ7Cv1MNefvnl0KlTp9C3b9/w+uuvh/PPPz9cc8011Zb/4IMPwllnnRWGDBlS3OYqq6wS/vrrr/jvV155JRxwwAFh9dVXj5k61rvFFluEm2++OdZpyQKWmmOOOULXrl3jsjXV/1o6A71WguCBFg1aKwYMGBCmnXbasq0nBx54YLjxxhvDYostFgMPAhqyXwRCIEXOhZMCpNT985xzzomvp66J1113XZhuuuni7wRanOAEg1dccUV8jYv3jTfeCHvuuWdMvVeKdV9//fWhW7duMW1OhpIWHfZnxRVXrOg4CBC5YH/++efi/tAaQ/cAWmn69+8f/v3337jPBH0EaHj44YfjRf7dd9/FC3/rrbeO2VK2wQ2Jlqu77747XvC1lUMptsn2b7rpJoM8SZLU6CaffPIqv3/11VexoZo6TEOW/+WXX8KMM85YZRl+J6ip5P26sC3qqlNMMUVoiMGDB8ekBEFeQkKCumE51CMJbgn4GF7D5zbeeOPihCrUO3lv7bXXjv8nw0ljPoFsbUOBSGhUmsVsiUw9tCL0s+ZEPf3008u+T7aPQaMff/xxbMXhRO7du3f8XEPGwBFs0Z87BYX00ebf/JAZI4tF4FjfrqMEjEceeWS8iOk/TrdUUumVHgdZu5133jnMOeecxf1Zd911Y6DI8qDVp0uXLjFoTGl+3mM9oEWKmxUBHvtPhpDtlJZtuXIo7X++9957hwcffDBssMEGZY+XoJLsY/ZHkiSpvjbaaKOwyCKLxJ5OxxxzTGzcbsjy1JmefvrpWM8Bjf38/tNPP1X0fl2o+5SOzaPhnSxh+qH7JPXI7Gt///13XJbG/Omnn77K5/md18sZOXJk7PF1ww03hKOPPjpsttlmsQcciQzwb7pv0gX02WefjXVK5pQ46aSTYgKBciGrxwQspQFzygq2Rmb0WhG6IdLywIBYxqfNOuusVd5n0CndFAlyyJbxM88884TLL788DkJNXRorQZ/srbbaqtrr//33XwyOyLKRNSOtTcBEerxS7FO2zzbdHZl+d0KPgyAu9bkmqKPlh26qXNALLbRQfI2MHm655ZaYGU1lSCsV2Um2QV/0usoBZFjJKHLjK9dtIiF4PPHEEysuH0mSpHIYbzd69Og4MQlBCj2daDCv7/JMskLvKOpHNJyPGzcu1qNS9qqu9+tCLyiygllk+FJPLNAjjEb53XbbrfhaGlpDgEUdLovfa8oQElSyj9TvUk+sb7/9NnbzpI65+OKLx6CV4Upzzz137CVGt1Z6anF8BIQ0xNNoT0IiDcMZNWpUTLK0VgZ6rcymm24aT0YyYHSBzOLE5AJJXRUT0tR0taxvoFeK8XmkwQm8uEimmmqq2A2S1Hd9pAsw4aIlgJvQ4+AGRKaQGxpBHa05KdDj37TYpIwej4EgeMzi5kfXBoLZtm3b1lgOIJvJTZNpg2sL8sA+MTg44UZSGqRLkiTVZeGFFy5m3KjX0DheW6BX0/IEMvybYItMGHUi6pgMY0Fd79eFwIpMGMHVXHPNFV+jbkfWLiGAIkuXfS1hHgiG3GTR84qMXDlkLFl/dmhTt27dYp0wod7KeslKnnDCCbGuyFwNdM9kMpbUOM+cFMzdQOBIfXGppZYKrZVdN1shUs+MB2Pa2yz6IzP9bOrOmP2hZSVduNkpZVEuJZ0G72bR55mJTGjNeeaZZ+J6CfhK1zehKjmOcrgQ+Sz7xnPuyOgR2NHNlNfI2nGBgxtB9uIHv3fu3LkY5NVUDqCPO+MlyQIyUUttaJVivdkfSZKkSt17772xR1VCIztjy1K9JjvhSiXLE8QwEQmT4REMsjw9lJips5L360KmLjukpr7ocso+Mw8CCLhoXGd+BdCFkwCR+SJA8EriICVBmAPipptuKvsMPx7ZQDdW6oUEg3T75HiZIJDG+BQsMrSHnmvZMm5tDPRaIWY+4lELRxxxRJXXmZGIQaqlzwHJ9qeeeeaZ48WS9eKLL1a0XVp0srMnkf2qK8hpiEqOgwlTSgNUAjRuKmQ8uUhpQaJfehr3l7J5oGvoAw88UOXz9913X3GGzkrQjXb33XeP0/8y1lCSJKkpMNEIXRxnm222mL2iuyFZMzJToAcTXS2ZJbKS5ekdRRBGzyXqhocffngM5tIM5HW9Xwm2T1fKhiCj9r///S82qJNUYLv0zmL4EqgjEuTR0yv1FrvtttvifnLs7Pf48ePDBRdcUGW9HMPvv/8eJ/BL2+HfZCzZBt0806R8rC/brbQ1sutmK8XDHrlgOYkT0s0EOkyawiBTUthktsjA8RyQ1ELCIFVaM1iOTBczT5Z2pyyHfsynnXZa7AdN90amsc0+uqGxVHIcBJxM1sKYOrpB8ogGbmYEc1zkKQVPRo4WLi5slk3op05L0LbbbhsH4NJKxQQwlc4mlVAeZDQJ9lhHTbNfSZIkNRRZNeooDJmhBxIBSgpIQFBGQ/kKK6xQ0fI0jjN+jawZ7xPoZB8PVdf7lWCOA+pJBGTluj8edthhtdYj+XwaM9e9e/cqY+Xo8smjFLJdOanPkZ2jfki9tnv37mXLkUxfFg9FZ7IWjpmgNiUzKNNs3bE1MtBrBQhkSqf1J1PFwyA5ydM4MgIdZguiTzVBC90YebjlpZdeWvwcrSJk8FiGvs+8z8Qo999/f3EZWkJ4vRT9tElh8wwWbhbnnXdezOhln6VHFo2MY03KrZvPk6FMKjkOnm1Hej49yJKZk/gc5USqnWejJLTUMIsTN8DsfnDjueyyy+IDPbkBMvlLtqWqpnIofZ3AdOqpp47PdiFzmJ0KWJIkqbEQvJQLYGi8LvfogZqWT+i+WPoYhfq8XxsCpyeffLLGAJF6W10YV5d6Z2URIJYb20cygglkatKzZ8+yr5fOnUBGk66urb1O16bQ2AOsJNWK/t/0XacffbZ1TZIkTbqyQ0ykxuAYPUmSJEnKGQM9SZIkScoZAz1JkiRJyhkDPUmSJEnKGQM9SZIkScoZAz1JkiRJyhkDPUmSJEnKGQM9SZIkScoZAz1JkiRJyhkDPUmSJEnKGQM9SZIkScoZAz1JkiRJyhkDPUmSJEnKmTaFQqHQ3DshTUrGjBkTunTpEkaPHh06d+7c3LsjSZKkHDKjJ0mSJEk5Y6AnSZIkSTljoCdJkiRJOWOgJ0mSJEk5Y6AnSZIkSTljoCdJkiRJOWOgJ0mSJEk5Y6AnSZIkSTljoCdJkiRJOdOuuXdAmlQNGjQodOzYsbl3Q5IktSC9e/du7l1QTpjRkyRJkqScMdCTJEmSpJwx0JMkSZKknDHQkyRJkqScMdCTJEmSpJwx0JMkSZKknDHQkyRJkqScMdCTJEmSpJwx0JMkSZKknDHQkyRJkqScMdCTJEmSpJwx0JMkSZLUJMaOHRvWXnvt8Pvvv7e6Ej7rrLPCbbfdFlorAz1JkiRJTeLcc88Nc889d5hqqqlaXQmvu+664bDDDgt//vlnaI0M9NTqvPnmm+GYY45p7t2QJEmaqAqFQrj11lvDZpttFtZaa61w7LHHhlGjRlX02SuvvDIst9xy4fHHHy++du+998bX0s8XX3xR7XMvvfRS2HzzzUPv3r3DoYceGn799deK9/eff/4Jl19+edhll11qXIbjKLfdhmy/rvL58MMPwxZbbBHWW2+9MGjQoCqfJXN33nnnVXltwQUXDD169Ah33313aI0M9NTqvPXWW+HUU09t7t2QJEmaqE455ZTw7LPPhm233Tbss88+MVjp06dPDHBqQ4BDZu3dd98NP/74Y/H1FVdcMVxwwQXh8MMPD6+++mr4448/qnzujTfeCGussUZYaKGFYpD1+uuvh/79+9e5veSpp54KU0wxRVh88cVrXIZ1lm63oduvq3w22mijuC8EghtvvHEYM2ZMfP3bb78NJ510Uthhhx2qrXODDTZotd032zX3DkiNbfjw4eH222+P/+7YsWNsjaHlZrLJJqvWQvTKK6+EKaecMqy55pqhZ8+eFb1HH/O77rorjBgxIswyyyxh0003DZ07d/aLlCRJTeqQQw6JdZNknnnmCQsssED4/PPPw1xzzVX2M//9918MYC688MKw3XbbVXlvhhlmiD/Uaco555xzYmB1/PHHx9+XWWaZMPPMM4dnnnkmBlB1efHFF0OvXr3qeZQN335t5TPttNOGkSNHhiOPPDK+d8kll4T33nsvZjL32GOPmESYbrrpqq2TbZ555pkxWGzTpk1oTczoKXfatm0bW4/4Ib3PBb366quH8ePHF5c58cQTw4Ybbhi+/vrr8Mknn8Rg7cEHH6zzvZ9++ikstthi4fzzzw/jxo2L3SAWXnjhuKwkSVJTygYxoFF6+umnD927d6/xM2eccUaYb7754oQo9cX6qUMl3bp1i/WewYMHV/R5AiwCs4aq7/ZrK5+pp546Br3ffPNNHHNH3Y310dWTOiMZvnLY/9GjR9ery2pLYUZPuUMGj5/kuOOOizc4+qFvsskm8bX//e9/savCNttsE3//+++/i61Ztb138sknh8knnzzeYPg/fc/p9nD00UeHG264oez+/PXXX/EnSd0EJEmS6uuDDz4IO+64Y/jll1/Cb7/9Fh577LEaJzp5++23w1VXXRWGDRvWoIKmgZtAKYvgiNcrQf2nQ4cOVV4jsLrooouKvxNEbbnlljHYwqqrrhozaA3dfm3lc/TRR8cGe+pw66yzTgz+qNs9//zzMeP50EMPxffpxpk+k/arNU7IYqCnXGJQLxc2fa7//fffeEG/8847xUBvttlmC3feeWdYdtllY1qfm9C8885b53usc+edd47rQ/v27cNOO+0Us4A1Of3002t9X5IkqVKzzjprbJAmkLn++uvD1ltvHRug6ZqYRWP09ttvH5ctfa9S1HdKx88xhCXVg+pCUFY6Wcxqq61WpZspk6bQ+2r22WePv3ft2nWCtl9b+Rx55JGxTAjamAmUXlsnnHBCfJ9JYwj2Lrvsshjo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dG/84YcfwjLLLBPefvvt+O8111wzfPfdd7FPMzp27Bjmm2++MMMMM5TdHp+jhWehhRaq9t4SSywRunXrVu11tvP+++/HdXIBt23btto+LbvssvEC//HHH8PCCy8cOnfuHN8fOXJk+PDDD8PYsWNjBhFsm6C2nPHjx4ePP/44lgtlwvGUYpu0rMwyyyxxf8qpaxn259133w1TTjllWHDBBUP79u1r3NfScqnrmLPeeuuteGNiPb/++mv4/PPPw8orr1x2nyVJkhrL9ddfH+s5yV9//RUOO+ywcOWVV9b4GeqUhx9+eLj22mtDnz59qrw399xzx5/S7FbWzDPPHDNkDUHwtNZaa4WGOvXUU8Nxxx1XHONH4EUmk9emnXbaasvXdjxDhw4NvXr1ilk6AkfKkewgdbp999033HfffaFNmzbVPkcd/YUXXgitjYFeEznzzDNj4MXF2LVr1yrvETzwk01HsxxBBxcrgReBHsEJLRIgSCHoI+V++umnFz/LibnRRhuFV155JQY2BBycwKVdFGkNIcBEoVCILSFc7OwHFz+B19133x3mmWeeKvvUvXv3uA1+6HZKJpJWnPfeey+OAyQYSvvIvpUL9Oi6ys3h77//Dr/99lsMjB588MHiDYPXt9tuu/DII4+ERRZZJK6bTBstT1zMlS7DcdJllWPgIh03blw8DrZfbl8/+uijKuVS1zHj999/D+utt1544403qpQ3AXNrTOlLkqTWJRvkUacjQ0fdqDa77bZbDAZnm222Bm3z/vvvj90vqSMRIG222WYVf5a6EoFiQ1BHJWDLju/j33RVJWgrDVrr0q1bt7g///77b/j000/DNNNMExMdjMEbMGBAsR5civ2vLRBuqQz0mggBCanf0iCvJpxsxx9/fAxmklVXXTX+JGTECCroV5y6HF588cUxUCHQmGmmmWJWimVq2+6ll14agxcCHYJKbhJ0a9xll13Cc889V2Wfzj777BhIYttttw3HHntsTPtzbCx/8803F7NktR3b3nvvHQ488MC4LW42XEzMYDTZZJPFY6DvM8cx++yzx+CKrNoZZ5wRTjrppOJx1rXMUUcdFcuQ7YALkou5pn3l+Mvta03HDLoL8LlU3myD8uZGUROCd36SMWPG1FpekiRJdQ1JOeecc2KvMYKQ2oYEXXfddTFhQPdH6jn1deKJJ8bG8hRcMb8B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Onz22WehZ8+eYfrppw9PP/10DLQ6deoUL0ZuHFx433zzTfj000/jumeYYYb42R9++CG8//778XeOs23btlXWzUVMOUw55ZRhwQUXrHLh1/QeN4Ju3bpV20/2kdaeWWaZJW6r9D32Zdlllw2ffPJJLNuFF144lokkSVJT22233WKdJiHbNNNMM8W6zpJLLlljVm3nnXcOJ598cuyGmEVdk59ff/217Gfnm2++Kr+fd955MfBhm5Wgfsd+lavDVoKgjczcmWeeGX8nYKQ++MADD4RNNtmk2vK1Hc9///0XXn/99bhP1CWvvfbaGGSutdZa4YADDoiBXo8ePap9bplllonvM9awtmC6pTHQayHourntttvG9Dh22mmnGJTQOjPrrLOGDz74IP5OK0MKVBhjxglOsDH77LPHrqG0TFxyySUxsEvdEzmhucC//PLLMHr06HD77beHlVdeubhttrXAAgvEQG3uuecO6623XtlAr6bl7r///piOZz/ZNwKgK664Iqbhk9NOOy2ceOKJsfWEViQCvIEDB8Z9JlAisFp77bXj/nPxcVNheQIxyoQLkeX4LEHk3XffHeaZZ57iMbJv/M5xEzTSNYFArq73rrnmmvDOO+/E9fz999+xpYiuCBwXLTzs5x133BFbzMBnycoSUBPc8vPtt9/GVP/yyy/fpOeIJElSNsjDK6+8EqaeeurYGF+Tyy67LNZlyGaVBnr1QRfR++67Lzz88MMVf+bzzz+vksyoL46P7GVCPZDAi0xhuUCvNm3btg1dunSJdVXqstQ/qWtS9+PYCIbLYf+pJ5KMaE098Az0WjACjSFDhsQTkGCOTBhBGgEhSKOTyj777LNjKwmZpl69eoWll1467LjjjnGZU045pco6aQ3hJP7444+rvE5rBtuqq3WmdDkuFPaHi540Oh599NEY5K2wwgqxVYQWJm4qLENw+M8//4T111+/7Pr//fffmM1r1+7/Tk2CVoKojz76KLbeELASFBNYPvfcc3GZo446Khx//PHhwAMPjL9z0XJTqeu9UnQFeP7552PgR+BMAEfm7owzzqjSX5v9o8w32mij+DvHz/GVS/WD1h9+ktY4mFeSJLUc9JKiHkidgl5d1JVqmuiEesvpp58e628TioZ36khrrLFGxZ+hDtShQ4cqr5GNIwmQPR7qdvTyAhlAglP89NNPsSdYFnVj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m8OwYcOae1ckSdIkiKBuzz33jEHJBhtsEB577LGw3HLLhSFDhoSFFlqoxs+NHz8+7LDDDuHnn38O7733XsXv//333+Gll14KDz30UOjSpUt8rV27ykOK//77L9afnnjiiVqXI+haY401Qvfu3cMBBxwQnn322Ri4DR06NPTs2bPa8iuuuGKYaaaZir///vvvoX///sXul6effnr87H777RfrkLPOOmvYcMMN43t77LFHPNbS46A8jz766DBu3LjQqVOn0NoY6LVSa665Zrj++uvjv3/44Yew6KKLxgzXZZddVrw4n3nmmfhvTto55pgj/mTR9fKVV16JLTVjx44NH3/8cZhtttnCzDPPXLar5GeffRbmmWeeMNlk5RPBY8aMian4qaaaKu5P27Zty26L5djW7LPPXtwWmbGvvvoqzD///DUGqwS1ZDBZ7scff4wZTZafZZZZ6rV9yuvTTz+NgXK3bt3i+9zEPvjggzDDDDOEueeeu9ox8vn3338/TDnllHGbrJvWH46Di599wQILLBB69OhRwTcoSZI04Qh6XnzxxZiBSnVEgqhHHnmk1kDvnHPOiZ9dZJFFYj2vvu8vu+yyYfrpp29QYEq9arHFFqt1uQceeCDWszg2gqz11lsvNqzT4J/qu1nUKbN12GuuuSZMM800YZNNNom/s57DDz88lg8ZUH4n0KN3GPW7jTfeuNo6Of6OHTuGwYMHx6CztTHQywGCk9VWW63KeDVaS84444zimLp33303Bj933313mHbaaePrdL2kCyYtQASFtJhwAZ1yyinh0EMPLa7rggsuCEcccUQMYr7//vuYPi919dVXhwMPPDAGSaT0ScXfd9998eaQ3dZGG20UW1O4MbAtbiJcbGyf/SLYYh/XWmutatsgGOWYCKwefPDB2FK17777xkCv0u2T9mfgL10/OU72g2O74oor4vFxI+vatWu46667wlxzzVW80dDKQ2DKTZSAk37lBIy0LlEmqaxpcTLQkyRJEwtBStY333wTRo4cGRu0a0K98PLLL491MiZFqe/7oG5EYoFgkjpYpfWfESNGxEb9ySefvNblXn755RhMZjNp1EGpo1XiiiuuCDvttFNxO2yThn7w/znnnDPW5agP1jQOj3ofwSP73BoZ6OUEF3RKn6N9+/bFLBP++OOPGDyRtj7rrLOqfJaLlGwdWarbb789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UaNGFVZdddXC1FNPXejZs2ehc+fOhYEDBzbJMi3djz/+WDjooIPi9cU5cPDBB1db5sEHHyy0adOmyjnHz7fffltlufPPP78wxRRTFBZYYIG4rk033bTw559/1nuZloxj3mGHHQpdunQpLL744oVpp502lsXnn39eZbn333+/MO+88xZmnHHGwiyzzBJ/Xn311SZZpqW77LLL4r177rnnjsfStWvXwvXXX19lmZNPPjleR9nza6211qqyzH///VfYbbfdCpNPPnn8G8D/jzrqqHov09L98ssv8RgopyWXXDLeyxZddNHCO++8U2W5xx9/PP4tmHPOOeOySyyxROHrr79ukmVauptvvjnuP/cVzjHuxeeee26VZTbZZJNC9+7dq5xj++yzT5VlRo8eXVhjjTUKnTp1iuvh/zfeeGO9l2lNrr322sJkk01W6NGjR7X3Lr300nifpo5AXYE6A3WHplimJTLQkyaCcePGxZvzfvvtF3//999/Y0V+6aWXnmQDvS222KLWZQ455JBYsfruu+/i73feeWesqL/++uv1WqY1uvDCCwuPPPJI4aWXXqox0Nt2220LCy+8cPyDjYsvvrjQoUOHKpX1xlqmpeP7Pueccwo//fRTYbHFFqsx0KPCXFdjDOfPww8/HH//6quv4nV77LHH1muZlm7w4MGFG264ofDPP//E38eOHVtYZZVVCiuvvHJxmfHjx8eK+YYbbhgDj3TdzjrrrMWgtrGWaQ1OPPHEKoHD1VdfXWjbtm3h7bffrhLoLbvssrWu55JLLokBNsEvXn755UL79u0Ld999d72Waek++OCDwi233BL/1uGvv/6KQW+2fH7++ed4nMcdd1z8nfOBwKVv376NvkxrwL032/B0++23x/v/0KFDqwR6u+++e63r2WWXXQrzzTdfbMRL52q7du0KH374Yb2WaS24TgjwaFgoDfSGDBkS79f33HNP/J3ypaHp0EMPbfRlWioDPWkiuOOOO2Jr0/fff1987bnnnos38eHDh09y3wEVPVrDqKB/+umnxQpgQuWQFuBTTjmlyuu0dO69994VL9PavfLKK2UDPSrmBGPXXHNN8TUqVLRoU9lszGVam7oCvffeey9Wzv/4449qy+y8886FXr16VXntiCOOqFJ5qGSZ1ohzgIpeuhZfe+21eO5lG01GjBgRX6MsG3OZ1oj7D8HXlVdeWXyNa2appZYqDBs2LAY6KZDOIrtFJTuLAKh///71WqY1Oumkk2LlOLnqqqtiZpz7UHLffffFc+PLL79s1GVaox9++CEew0MPPVQl0Ntuu+1i4MF1xHmYRZBLtonGgoRlZp555sLRRx9d8TKtBfdxGpLohcL1V3of3muvvWJDZtYJJ5wQ/8alsmusZVoqJ2ORJoI333wzzDrrrLFfd7LMMssU35sUPfLII2GnnXaK41fmnHPO8PjjjxffY1zKzz//HJZaaqkqn6HvfSqvSpbJK8Y6MYYje+yMeVpyySWLx95Yy+TJX3/9FdZdd92w8cYbh2mnnTaccMIJVd7nmEvPJ67TkSNHhh9//LHiZVqjIUOGxOuQMS7pOPn3EkssUVyGMVbcw9K50VjLtEZvvfVWHKs3zzzzVHmdY9p6661Dnz594vjNm266qfjef//9F4YPH172/EllUckyrQnH8vzzz4crr7wyXHbZZeHEE08svsfxMJaO8dmlfxeHDRvWqMu0FtxDXnzxxfDggw+G7bbbLvTu3Tv07du3yjK33357GDBgQLxPMy79hRdeKL734YcfxrG32fOHuQAY553On0qWaS0OPvjgsNhii4Utttii7Ptv1nC/Zpwj498bc5mWykBPmggY7Fw6mJ5B1vzw3qRmnXXWiRXjt99+O3zzzTdh0003DZtsskmcfASpTErLjN/Te5Usk1eNVT6TUhky2chrr70WJ9NgEpX7778/nHbaaeHqq6+u9TpNv2fLrK5lWpunn346XHPNNeHYY48tvsaxTDPNNMXAr6bzpzGWaW2oJO+8885hpZVWCquttlqVRqbPPvssTvpD5e+YY44JO+64Yxg8eHB8f+zYsTE4rO16q2SZ1uTyyy8Phx12WDjiiCNihTwbtDTW9Zana5KAgrI66KCDYpC69957x8nbks033zx8//33saHh22+/jYHgRhttFF+b1O779957b3j00UfDJZdcUuMyozzHDPSkiaF9+/ZxRsAsuk6TTcnexCcVZFSY6S/NSnfmmWfGFkVaMVN5obTM/vjjj2J5VbJMXjVW+UxKZUhGKTsb25prrhnPw4EDB9Z6nVIWyJZZXcu0tkwe5XDIIYfEDEJS7jjLnT+NsUxrywpTXswmedddd1WZOblfv35VZpY84IADQs+ePcOdd945yV6TZPGYDZEGvamnnjoGemQtG/N6y9M1yX2JjB6NUWRByVQ99dRTVQI9Gk7SsV1wwQVxBuAnnnhikjrHxo0bF7Oae+yxR2wwpsyYfZs6Ff9OM5O29xwz0JMmBv740/pGcJfwO3/wWs0UvU2IYI/pt8nygTKhApV+T/g9lVcly+RVqkzWduyNtUyezTjjjFWOnfIoVxZ0Z+WRDZUu01q8/vrrsWK56667hjPOOKPKexwnmSseuZHwaAQeY5I9fxpjmdaCSiRBHlm7Z599Np4/9TnHmL6erElt11sly7RG9F7ZZ599YrdBpvSv7VpC9vxpjGVaow022CB2zXzsscdqXIbzhS6r6Xgnlfs+1+KCCy4YHnjggZgB5YfhHwS9/JuMZ23nRps2beJwmsZcpqWy66Y0EdCKyXO8Bg0aVHyNrmM8G23llVeepL6D8ePHF1tbs88GYswdz9cCLb/LLrtsvIkndGl65plnil1/KlkmrxgXxHiq7LHTVeyNN94oHntjLZMXZGCyaGShsp7OOXDMTz75ZJWWbq7TVVZZpfjMtEqWaQ3Sd0wXxHPOOafa+3QJozU8e25w3ARta6yxRqMu05qCPDItnDflgvrSc4zxVnS/Kz3HUs+FdB4+/PDDVa63SpZp6UrLAjwfji68jI8Fx8NzB8nIZK8lMlYp+95Yy7SG84suu6VlyLMUUxdL3me5LLKlBDfpHOOZnjwTL3u90ajyyiuvFM+fSpZp6WgYJnOX/aHBip5C/Jsxsujbt2+sE2TPR84N5gZIYzoba5kWq7lng5EmFVtttVVhjjnmKNx6661xljCet8QsZJManjvDs6HOO++8wmOPPRZnreMRCUy7zRTc2WfJMQsgz49iBrXVV189PueNR1XUZ5nWiJniBg0aFMuG2zQzivF7eowEeI1jP/300+OUz8wEyeM60nTmjblMS8fshpQPP/PMM09hyy23jP9m9sPs9cdsnJwnd911V2HNNdeMU7Jnp8f/9ddf4zXKDIf3339/fHwHMyvySIX6LNMapiPnWWOrrbZasdzSz99//11c7sgjj4zP2OMZVTzjixntmHU0q7GWaek22mij+KwxprzPltcXX3xRXIbr5tRTT42PRuGZZMzSx/nI9P/Ju+++W+jYsWOcCv6BBx4obLbZZvG5qtlHN1SyTEt32mmnFbbffvvCbbfdFp9xx+9cb/vvv3+V5dZee+34XDJmpubxAsyeedFFFzXJMi3ZN998E59pyb4/8cQT8dEUyy+/fHwMCbNvglm7F1lkkXhclCmzZvJolz59+lSZufree++Nj/5gFkr+zXqYjTh7bVeyTGtTbtbNcePGxToBZcS9n3sRf++eeeaZRl+mpWrDf5o72JQmBbTEXXzxxbEvPf3gmXyEgfqTIro8MICa1m5ad1ddddXY354unFlkQBnjQWsjA/npkpGdubTSZVqbG2+8MVx11VXVXufYmDUyYSD6tddeG7vFkd1k0oMuXbpU+UxjLdOS0aLdv3//aq/Tas0kI+n649+MdyFDQgv4fvvtV637HV2q6cb4zjvvxFkT6W62/PLL13uZlozv+9RTTy37Hq38tJaD6gHnxX333Re7W6611lrxWLPXaWMt09KRIWB8XikyovyAXhvc18iyTDXVVHFWvr322iv+u3QmyvPOOy+OKWIMH9fbXHPNVe9lWsNkGffcc0+8N9O9bbPNNovjGLPo3cFxMjMn5bTVVltVm0GxsZZp6ejSeumll8bvPmUjd9ttt9C5c+fiMkxYxjnGvWf66aePWfHtt9++2mRHZM2ZaIrJSJhN8/DDDy9mUuuzTGv7u8k9hnMu64cffoj3a7pzUjfgmiztSdVYy7REBnqSJEmSlDOO0ZMkSZKknDHQkyRJkqScMdCTJEmSpJwx0JMkSZKknDHQkyRJkqScMdCTJEmSpJwx0JMkSZKknDHQkyTVCw/rveuuu+LDiXmI7MCBA+NDsSfGdu++++643UofpM6+/fnnnzUu89tvv8Vl+H9DffXVV+Hpp58OefPzzz/HsuEh5w31/fffxwe0N8e2J0Rzb78mL730Unj99debezdy6bvvvgt33HFHmNT89NNP8VwfP358c++KmoAPTJfU5P74449w//33hzZt2oTNNtssTDZZ1TamBx54IPz+++9hjTXWCNNPP32r3ddhw4aFDz74IKyzzjqhc+fOZddbzgorrBBmm2220BqcddZZ4eyzzw6rrrpq6NWrV1huueXCaqutFv7555/Qrl27Jtvu6aefHs4777zido844oiKAsNFFlkkfPvtt6F79+5llxkxYkSYc845w+effx7mmGOOBu3bmmuuGTbeeOOwxx57VPuep5lmmrDAAguE2WefPbQ2gwcPDssvv3wYO3Zs6NSpU4PW8ddff4WePXvGiiTn+cTc9oRojO2/+OKLYaqppgpLLrlko+3XpptuGu87V1xxRaOtc1JEA9UzzzwTtthii3ivx2OPPRbWXXfdFhfcNzXO05VXXjneu6aYYop6l5tatqb7qyxJmdbxrbbaKv572mmnjRXj5P333w8bbrhhzAgNGjQorLTSSq12X3fcccfw1ltvhUsuuSTsvffeZdfbu3fvMOOMM1Z5jyCgtQR6VDAJ9nbaaaf4+3vvvRf/6JcGxI3tqquuqrLdluKpp54Kb7/9dnj44YfLfs/8/sILL4Rdd901nheTmsknnzwccMAB4cgjj6w4E5sX55xzTphlllkaNdBT4+C+xXVK4NyUDVStQbdu3eI9vG3btnUua7m1PpP22S1polpllVXCtddeWyV44ndeL1cJHDVqVGxZ79ChQ1hiiSXCdNNNV3zv77//Dvfcc0/8d/v27WM2hmWyAQeV7CeffDL+Mf/kk0/izzzzzBPmn3/+Rt9XulPxR3D//fcP11xzTbVALzn66KNjNrA+vvjii/Dmm2+GqaeeOmZFppxyyvg6Aeedd94ZX6NCmdAFh9dXXHHF4uu1lWW2nAhUyW7RwpsNSMlsEMyQHXv33XdjhiYh+KV1t7H2Jyttl25VabvLLrtszMLVVjZ1Zfo4xnnnnTcGIqVo2X711Vfj/6mklwbmWQRv22yzTTwHa/qe2X8yBZtssknMfpaW+Ycffhg+/fTTeF6yTzWpz2cm9PuuyWeffRZee+210Ldv3+I6CXT5HtgPvt8HH3wwrLfeeqFjx47xfcrn0EMPjeW+8MILh/riey93rDUdBw00dd0bkl9++SV+15QTGbzazp/SY+d8Hzp0aOy6y/m42GKLFZcdMmRIGDlyZDyH0rWy9tprhy5duoSPP/44Zv5nnnnmsPjii1dUwa4N2fSXX345fueULxnU5Msvv4zXxwYbbBB//++//+K1uOCCC4ZFF100vsZ9kX1i/1DbcYH7H8dBA1U6x/r06VN23xq6rnS/4D5PT4m55547ZufBuTB8+PCYLeea5zMJ9wkaVuiNwXfA8bM+zolsl26yUqCrJucF6y895zifOOf4m5GMGzcuPPTQQ/HfbJfPUY7Z7Fbah80337zG9ZTK7jfHxmdYb7rPlWbVOA9TtphyqOT42Xc+x/my1FJLFXukcC5zD8+eh+WWrancll566Yr3q5IyoSsp6+H+QY+R0nt0bdtRGQVJamJfffUVA7gK119/fWGKKaYo/PTTT/H1v//+u9CtW7fCjTfeGN8fNGhQ8TNXXnlloUuXLoU+ffoU1lhjjcI000xTuO2224rvjxkzprDFFlvEn4022qgw22yzFZZZZpnCqFGjisu88sorcb3rrbdeYfHFFy+svfbacfunnHJKo+4rdt9998Kmm25a+O677wrt27cvvP7662XX++STT9ar7I477rjClFNOGctgwQUXLMw888yFN998s/j+SiutVNh///2rfOaZZ54ptG3btvDNN99UVJapnPr3719YdNFFC5tvvnlh+PDhVdY5cuTIWNbt2rWL20xlv9pqq8XP/vPPP422P3Vt97nnnquobDgG9u3bb78tvnbQQQcVpppqqsKaa65Z6NmzZzwnWObzzz+P77/33nuF7t27F5ZaaqnCuuuuW5hjjjkKl156adl9++uvv+K6HnrooVq/Z8qmTZs2hfPPP79ambP9hRZaKJbF5JNPXjj11FPLbqs+n2mM7zu73NixY+PvnNNcAyeccEJxmb333rvW8kwWXnjhwumnn178/eGHHy4MGTJkgo61puOo5N6AK664otCxY8f4HuvnHHr//fcrOvbvv/++sPzyyxfmmmuuwvrrrx/PE64Ftp2+gx49esQySfvCubHvvvvG74N70rLLLltYbrnl4j0DX3zxRfye/vjjjxrLZZNNNon3muSTTz4pzDPPPIW555670K9fv3g8e+65Z/H9YcOGxXMv3ccGDx5cvCcme+yxRyy7So4LbIdl5pxzzsI666xTOP7448vu64Ssi+96rbXWip/hO7z99tvj6wcccEA8xnS+8f4HH3xQXN+jjz5amGyyyeJ5wzVMuX/66adV9ovvId23OG6W4ftKn+V8WnrppeO+dejQoXDxxRcXP8t3lb7PDTfcMN5zVl111cJvv/1WbR9qW0+p9BmW5W8V+1fuM+ecc068tjn+3r17F7p27Vp44IEH6jx+rrXpppsunnPsF+XG3zLwt4yySOddTcvWVG712a+6yuTss8+O9/QVVlghrofresSIERUfv6oz0JPU5FLllz8o3JwvvPDC+Pqdd94Z/1hTKcwGT/yh6dSpU+Gtt94qruOxxx6Lf+BTpagUgdgqq6xSOOKII4qvpcpa9rWBAwfGPzCpAjeh+wr+yHfu3Lnw+OOPx9833njjKpWt7HqPPvroWJnL/owbN67svlApo5L27LPPxt//+++/+MeVP+Djx4+Pr11++eWFGWecsfDvv/8WPzdgwIBC3759Ky7LVE777LNPoS587t577y3+zr5lA73G2J9KtltJ2ZQGei+//HKsbPDZdM4QCGUDEyq9fH8Jyzz44INl94lj4LOfffZZrYHeRx99FF+75ZZbiq+lMt9yyy2L+8t2CIhTsFGqks805vedDXaefvrpWMHKBr0vvPBCLM9XX301/s45QAWuXKC31VZbVSnX+eabr0rA0pBjrfQ4aro3cP5wP0jYZwKjSo6dwGX77bcvnucE/Wzj4IMPLi6zwQYbxEA4G/iwzrfffrv42tChQ4tlxb2gtGGirkCPYIhKL8cIGjpoaLr//vvj75Qdlfa77747/n7GGWcUevXqFYNNrhnMP//8hcsuu6zi4+I75hzLnvflTMi6CPQICLIBFPdXvv/UiMb5RkBD8JENKNJ9tjal963sZymjbGMA+5fKqhTB0RJLLFHlMw1ZT/pM9ru96aabYjlwTwHn4bTTThvvJwnnL8HO6NGjaz1+rqOdd965yn4/8sgjZQO92pYtV2712a/ayoTvl2uSZROC+HS9V7IdVeesm5ImqgEDBsQukKCLI7+XuvHGG8Ncc80VPvroo9iFh24idBuhcYouG1l02WKCFGZj7NGjR7X3seeeexb/zdgpugMxCUdj7CvYx65du8YuXdhtt93CrbfeGrttlZs177777qvyw+Qu5dDli+5k7DPoKsNYpzfeeCN2tQJdYeh+lmZ9ZPILymLbbbetd1nuu+++YUI15v7UppKyKXX77bfHrrd0/Uzd+g466KAqy9B175tvvondh9IydLssJy2T7RaWPPfcc3EfL7300tgtiu5NG220UbXlDjnkkGK3L7Yz33zzxfKqTW2faYrv+957743HwPjMvfbaq/g6M69Snssss0z8nbFOBx54YNl1UEapvNC/f/9il6+GHmtdx1HbveGmm26KXdIYm5TQxbO0a2G5Y6fLKN1T6UbK+5Qz1zGff/bZZ2s8FsqHH7q6JnQpTZMA0X2R/amk+zHGjBkTJxChjFLXYbqCUrapuyhlR3fWtF+cl7vvvnvcBl06mRWVbqRcR/U5LrrmlutWmDTGunbZZZfYPS+57bbbQr9+/eL3lsrz8MMPj+ujO1/WfvvtFxqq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"></div><div class="out"><pre>Seed check (settings fixed):
+</pre></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>model</th>
+      <th>seed 42</th>
+      <th>seed 43</th>
+      <th>seed 44</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>Random forest</td>
+      <td>3444.9</td>
+      <td>3439.4</td>
+      <td>3458.8</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>Gradient boosting</td>
+      <td>3415.1</td>
+      <td>3415.1</td>
+      <td>3415.9</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>Neural network</td>
+      <td>3399.1</td>
+      <td>3378.1</td>
+      <td>3390.6</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><h2>7. Validation Period</h2></div><div class="cell"><div class="prompt">In [10]:</div><pre class="in">
+rows = []
+for model in GRIDS:
+    ev, pr = forecast(model, chosen[model], FOUR, *VALIDATION); e, eb = np.abs(ev.price.values - pr), np.abs(ev.dy.values); se, p = nw(e, eb)
+    rows.append({&quot;model&quot;: model, &quot;validation MAE&quot;: round(e.mean(), 1), &quot;vs persistence&quot;: better(e.mean(), eb.mean()), &quot;p&quot;: round(p, 2)})
+rows.append({&quot;model&quot;: &quot;Persistence (copy yesterday)&quot;, &quot;validation MAE&quot;: round(np.abs(window(*VALIDATION).dy).mean(), 1), &quot;vs persistence&quot;: &quot;0.0%&quot;, &quot;p&quot;: &quot;-&quot;})
+display(pd.DataFrame(rows))
+ev, pr = forecast(WINNER, chosen[WINNER], FOUR, *VALIDATION)
+mt = pd.DataFrame({&quot;month&quot;: ev.date.dt.to_period(&quot;M&quot;).astype(str), &quot;model MAE&quot;: np.abs(ev.price.values - pr), &quot;persistence MAE&quot;: np.abs(ev.dy.values)}).groupby(&quot;month&quot;).mean()
+mt[&quot;vs persistence&quot;] = [better(a, b) for a, b in zip(mt[&quot;model MAE&quot;], mt[&quot;persistence MAE&quot;])]
+print(f&quot;{WINNER}, validation by month:&quot;); mt.round(0)
+</pre><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>model</th>
+      <th>validation MAE</th>
+      <th>vs persistence</th>
+      <th>p</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>Linear regression</td>
+      <td>3798.6</td>
+      <td>-5.2%</td>
+      <td>0.43</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>Lasso</td>
+      <td>3799.6</td>
+      <td>-5.3%</td>
+      <td>0.41</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>Median regression</td>
+      <td>3599.6</td>
+      <td>+0.3%</td>
+      <td>0.96</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>Random forest</td>
+      <td>3838.6</td>
+      <td>-6.3%</td>
+      <td>0.29</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>Gradient boosting</td>
+      <td>3783.5</td>
+      <td>-4.8%</td>
+      <td>0.18</td>
+    </tr>
+    <tr>
+      <th>5</th>
+      <td>Neural network</td>
+      <td>3740.3</td>
+      <td>-3.6%</td>
+      <td>0.57</td>
+    </tr>
+    <tr>
+      <th>6</th>
+      <td>Persistence (copy yesterday)</td>
+      <td>3609.8</td>
+      <td>0.0%</td>
+      <td>-</td>
+    </tr>
+  </tbody>
+</table>
+</div></div><div class="out"><pre>Median regression, validation by month:
+</pre></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>model MAE</th>
+      <th>persistence MAE</th>
+      <th>vs persistence</th>
+    </tr>
+    <tr>
+      <th>month</th>
+      <th></th>
+      <th></th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>2026-01</th>
+      <td>2822.0</td>
+      <td>3038.0</td>
+      <td>+7.1%</td>
+    </tr>
+    <tr>
+      <th>2026-02</th>
+      <td>4718.0</td>
+      <td>5804.0</td>
+      <td>+18.7%</td>
+    </tr>
+    <tr>
+      <th>2026-03</th>
+      <td>3933.0</td>
+      <td>3642.0</td>
+      <td>-8.0%</td>
+    </tr>
+    <tr>
+      <th>2026-04</th>
+      <td>3699.0</td>
+      <td>3727.0</td>
+      <td>+0.8%</td>
+    </tr>
+    <tr>
+      <th>2026-05</th>
+      <td>3627.0</td>
+      <td>3011.0</td>
+      <td>-20.5%</td>
+    </tr>
+    <tr>
+      <th>2026-06</th>
+      <td>2935.0</td>
+      <td>2630.0</td>
+      <td>-11.6%</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><h2>8. Test Period</h2></div><div class="cell"><div class="prompt">In [11]:</div><pre class="in">
+rows = []
+for model in GRIDS:
+    ev, pr = forecast(model, chosen[model], FOUR, *TEST); e, eb = np.abs(ev.price.values - pr), np.abs(ev.dy.values); se, p = nw(e, eb)
+    rows.append({&quot;model&quot;: model, &quot;test MAE&quot;: round(e.mean(), 1), &quot;vs persistence&quot;: better(e.mean(), eb.mean()), &quot;p&quot;: round(p, 2)})
+rows.append({&quot;model&quot;: &quot;Persistence (copy yesterday)&quot;, &quot;test MAE&quot;: round(np.abs(window(*TEST).dy).mean(), 1), &quot;vs persistence&quot;: &quot;0.0%&quot;, &quot;p&quot;: &quot;-&quot;})
+pd.DataFrame(rows)
+</pre><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>model</th>
+      <th>test MAE</th>
+      <th>vs persistence</th>
+      <th>p</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>Linear regression</td>
+      <td>2717.9</td>
+      <td>+1.1%</td>
+      <td>0.9</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>Lasso</td>
+      <td>2683.6</td>
+      <td>+2.4%</td>
+      <td>0.79</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>Median regression</td>
+      <td>2632.9</td>
+      <td>+4.2%</td>
+      <td>0.56</td>
+    </tr>
+    <tr>
+      <th>3</th>
+      <td>Random forest</td>
+      <td>2617.1</td>
+      <td>+4.8%</td>
+      <td>0.49</td>
+    </tr>
+    <tr>
+      <th>4</th>
+      <td>Gradient boosting</td>
+      <td>2500.1</td>
+      <td>+9.1%</td>
+      <td>0.14</td>
+    </tr>
+    <tr>
+      <th>5</th>
+      <td>Neural network</td>
+      <td>2673.1</td>
+      <td>+2.8%</td>
+      <td>0.71</td>
+    </tr>
+    <tr>
+      <th>6</th>
+      <td>Persistence (copy yesterday)</td>
+      <td>2749.2</td>
+      <td>0.0%</td>
+      <td>-</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><h2>9. Why the Benchmark Is Hard to Beat</h2></div><div class="cell"><div class="prompt">In [12]:</div><pre class="in">
+s = d.set_index(&quot;date&quot;).price
+print(f&quot;Lag-1 autocorrelation (training): price level {train.price.autocorr(1):.2f}, daily change {train.dy.autocorr(1):.2f}&quot;)
+print(&quot;Days with no price change:&quot;, {k: f&quot;{(window(a, b).dy == 0).mean():.0%}&quot; for k, (a, b) in {&quot;training&quot;: (&quot;2024-01-15&quot;, &quot;2025-12-31&quot;), &quot;validation&quot;: VALIDATION, &quot;test&quot;: TEST}.items()})
+bar = d.set_index(&quot;date&quot;).jakarta_barat_price_lag_1.copy(); bar.index = bar.index - pd.Timedelta(days=1)   # same-day Barat from next day&#x27;s lag
+idx = pd.date_range(d.date.min(), d.date.max()); pus = s.reindex(idx); bar = bar.reindex(idx)
+dp, db, gap = np.log(pus).diff(), np.log(bar).diff(), (np.log(bar) - np.log(pus)).shift(1)
+rows = []
+for lab, (a, b) in {&quot;training&quot;: (&quot;2024-01-16&quot;, &quot;2025-12-31&quot;), &quot;validation&quot;: VALIDATION, &quot;test&quot;: (&quot;2026-07-01&quot;, &quot;2026-10-14&quot;)}.items():
+    m = (idx &gt;= a) &amp; (idx &lt;= b); f = lambda x, y: pd.concat([x, y], axis=1)[m].dropna().corr().iloc[0, 1]
+    rows.append({&quot;period&quot;: lab, &quot;yesterday&#x27;s gap -&gt; Pusat today&quot;: round(f(gap, dp), 2), &quot;yesterday&#x27;s gap -&gt; Barat today&quot;: round(f(gap, db), 2)})
+pd.DataFrame(rows)
+</pre><div class="out"><pre>Lag-1 autocorrelation (training): price level 0.97, daily change -0.21
+Days with no price change: {&#x27;training&#x27;: &#x27;20%&#x27;, &#x27;validation&#x27;: &#x27;33%&#x27;, &#x27;test&#x27;: &#x27;36%&#x27;}
+</pre></div><div class="out"><div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>period</th>
+      <th>yesterday's gap -&gt; Pusat today</th>
+      <th>yesterday's gap -&gt; Barat today</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>0</th>
+      <td>training</td>
+      <td>0.49</td>
+      <td>-0.08</td>
+    </tr>
+    <tr>
+      <th>1</th>
+      <td>validation</td>
+      <td>0.38</td>
+      <td>-0.15</td>
+    </tr>
+    <tr>
+      <th>2</th>
+      <td>test</td>
+      <td>0.42</td>
+      <td>-0.04</td>
+    </tr>
+  </tbody>
+</table>
+</div></div></div><div class="cell"><p>Prices change little from day to day, and 20% to 36% of days show no change. When the two markets drift apart, Pusat moves towards Barat.</p></div><div class="cell"><h2>10. Conclusion</h2>
+<p>With the four shared inputs, median regression had a lower error than persistence in every period tested. The improvement comes from reading yesterday's move and the gap to Barat.</p></div></body></html>

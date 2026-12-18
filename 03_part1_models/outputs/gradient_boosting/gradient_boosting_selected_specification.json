@@ -1,0 +1,53 @@
+{
+  "model": "gradient_boosting",
+  "dataset": "Final_dataset_selected_baskets.csv",
+  "sha256": "07c554c4bd1908d0da79492342d20cd752a8663ba4a22b2a0b3ce1dec6504a7c",
+  "package_versions": {
+    "python": "3.13.18",
+    "pandas": "3.0.5",
+    "numpy": "2.5.3",
+    "scikit_learn": "1.9.1",
+    "scipy": "1.18.1"
+  },
+  "selected_blocks": [
+    "P1",
+    "P3"
+  ],
+  "predictors": [
+    "price_lag_1",
+    "jakarta_barat_price_lag_1"
+  ],
+  "hyperparameters": {
+    "learning_rate": 0.1,
+    "max_depth": 1,
+    "n_estimators": 300
+  },
+  "complete_estimator_settings": {
+    "alpha": 0.9,
+    "ccp_alpha": 0.0,
+    "criterion": "deprecated",
+    "init": null,
+    "learning_rate": 0.1,
+    "loss": "squared_error",
+    "max_depth": 1,
+    "max_features": null,
+    "max_leaf_nodes": null,
+    "min_impurity_decrease": 0.0,
+    "min_samples_leaf": 1,
+    "min_samples_split": 2,
+    "min_weight_fraction_leaf": 0.0,
+    "n_estimators": 300,
+    "n_iter_no_change": null,
+    "random_state": 42,
+    "subsample": 1.0,
+    "tol": 0.0001,
+    "validation_fraction": 0.1,
+    "verbose": 0,
+    "warm_start": false
+  },
+  "preprocessing": "Median imputation within each fitting period",
+  "primary_seed": 42,
+  "mean_internal_mae": 5085.591323458589,
+  "convergence_status": "ok",
+  "grid_extensions": []
+}

@@ -1,0 +1,10 @@
+Weather measure,Feature,Correlation,Observations,Absolute correlation,Decision,Justification
+Heat-day indicator,jakarta_heat_day_lag_2,-0.032259872614108814,701,0.032259872614108814,To review,
+Heat-day indicator,jakarta_heat_day_lag_1,0.0056168602935132645,701,0.0056168602935132645,To review,
+Humidity,jakarta_humidity_pct_lag_2,0.05205467307883345,701,0.05205467307883345,To review,
+Humidity,jakarta_humidity_pct_lag_1,0.03929379389155868,701,0.03929379389155868,To review,
+Maximum temperature,jakarta_max_temp_c_lag_1,-0.069893300798714,701,0.069893300798714,To review,
+Maximum temperature,jakarta_max_temp_c_lag_2,-0.05411180248045534,701,0.05411180248045534,To review,
+Rain duration,jakarta_rain_hours_lag_2,0.07215788414844967,701,0.07215788414844967,To review,
+Rain duration,jakarta_rain_hours_lag_1,0.0391416249677584,701,0.0391416249677584,To review,
+Three-day rain duration,jakarta_rain_hours_3d_lag_1,0.010532251417436569,701,0.010532251417436569,To review,

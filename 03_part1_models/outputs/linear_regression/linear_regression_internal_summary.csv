@@ -1,0 +1,2 @@
+model,selected_blocks,n_features,mean_internal_mae,internal_mae_1,internal_mae_2,internal_mae_3,rank_status
+linear_regression,P1+P2+P3+W+H,8,3237.554442453334,4910.879864753144,2359.9489554948714,2441.8345071119866,full_rank;full_rank;full_rank

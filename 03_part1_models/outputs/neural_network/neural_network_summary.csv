@@ -1,0 +1,2 @@
+model,selected_blocks,n_features,mean_internal_mae,validation_mae,validation_rmse,validation_r2,test_mae,test_rmse,test_r2,test_benchmark_mae,test_improvement_pct
+neural_network,P1,1,3599.662082474621,3821.4793273314513,5870.375706548611,0.8902986319502749,3097.247822981901,4459.5378772354725,0.8826901493406454,2749.233644859813,-12.65858864970474
